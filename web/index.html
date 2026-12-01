@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Airlock</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Airlock</h1>
+      <p class="lead">
+        Run a package in a temporary Linux machine with fake secrets. See what it does before you
+        install it. The machine runs in this tab.
+      </p>
+      <form>
+        <input
+          name="target"
+          required
+          placeholder="npm:left-pad@1.3.0"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Target"
+        />
+        <button type="submit">Run</button>
+      </form>
+      <p class="hint">Use npm:&lt;package&gt;, pypi:&lt;package&gt; or sh:&lt;https URL&gt;.</p>
+      <ol id="steps"></ol>
+      <section id="report" aria-live="polite"></section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

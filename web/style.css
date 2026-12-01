@@ -1,0 +1,172 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --fg: #111;
+  --muted: #666;
+  --line: #ddd;
+  --critical: #b00020;
+  --high: #c2410c;
+  --medium: #a16207;
+  --info: #2563eb;
+  --ok: #15803d;
+  font:
+    16px / 1.5 system-ui,
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111;
+    --fg: #eee;
+    --muted: #999;
+    --line: #333;
+  }
+}
+
+body {
+  margin: 0;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2rem;
+}
+
+.lead,
+.hint,
+.meta,
+small {
+  color: var(--muted);
+}
+
+form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+input,
+button {
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+input {
+  flex: 1;
+  font-family: ui-monospace, monospace;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+#steps {
+  color: var(--muted);
+}
+
+#steps li:last-child {
+  color: var(--fg);
+}
+
+.verdict {
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  color: #fff;
+  font-size: 1.25rem;
+}
+
+.verdict.malicious {
+  background: var(--critical);
+}
+
+.verdict.suspicious {
+  background: var(--high);
+}
+
+.verdict.review {
+  background: var(--medium);
+}
+
+.verdict.clean {
+  background: var(--ok);
+}
+
+.findings,
+.hosts {
+  padding: 0;
+  list-style: none;
+}
+
+.findings li,
+.hosts li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.findings strong {
+  display: inline-block;
+  width: 5.5rem;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+}
+
+.critical strong {
+  color: var(--critical);
+}
+
+.high strong {
+  color: var(--high);
+}
+
+.medium strong {
+  color: var(--medium);
+}
+
+.info strong {
+  color: var(--info);
+}
+
+code,
+pre {
+  display: block;
+  overflow-x: auto;
+  font:
+    0.8rem / 1.4 ui-monospace,
+    monospace;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.hosts {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875rem;
+}
+
+.blocked {
+  color: var(--critical);
+}
+
+.error {
+  color: var(--critical);
+}
+
+details {
+  margin: 1rem 0;
+}

@@ -1,0 +1,9 @@
+{
+  "name": "airlock-evil-fixture",
+  "version": "1.0.0",
+  "description": "Test fixture. It acts like malware so that the tests can catch it.",
+  "main": "index.js",
+  "scripts": {
+    "postinstall": "node install.js"
+  }
+}
