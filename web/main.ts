@@ -1,24 +1,18 @@
 /// <reference types="vite/client" />
-import { checkSupport, createKernel, wispBackend } from "unkernel";
-import { detonate } from "../src/core/detonate.ts";
-import { phaseName, type Report, type Verdict } from "../src/core/report.ts";
+import { type BlockDevice, checkSupport, createKernel, fetchRoutes } from "unkernel";
+import { api, type Session, type SessionPackage, scanInput } from "../src/core/api.ts";
+import { type PackageReport, phaseName, type Verdict, worst } from "../src/core/report.ts";
+import { ALPINE_CDN, nameOf, REGISTRY, scan } from "../src/core/scan.ts";
 
-const VERDICTS: Record<Verdict, string> = {
-  malicious: "Malicious: it tried to send a secret out",
-  suspicious: "Suspicious: it touched secrets or startup files",
-  review: "Review: it did things that packages seldom do",
+const SERVER = location.origin;
+const TITLES: Record<Verdict, string> = {
+  malicious: "Malicious: a package tried to send a secret out",
+  suspicious: "Suspicious: a package touched secrets or startup files",
+  review: "Review: a package did things that packages seldom do",
   clean: "Clean: Airlock saw nothing bad",
 };
 
-const wisp =
-  new URLSearchParams(location.search).get("wisp") ??
-  import.meta.env.VITE_WISP_URL ??
-  "ws://127.0.0.1:5001/";
-
-const form = document.querySelector("form") as HTMLFormElement;
-const button = form.querySelector("button") as HTMLButtonElement;
-const steps = document.querySelector("#steps") as HTMLOListElement;
-const out = document.querySelector("#report") as HTMLElement;
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 function el(tag: string, className: string, ...children: (Node | string)[]) {
   const e = document.createElement(tag);
@@ -27,113 +21,162 @@ function el(tag: string, className: string, ...children: (Node | string)[]) {
   return e;
 }
 
-const toBase64Url = (bytes: Uint8Array) => {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
-const fromBase64Url = (s: string) =>
-  Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
-
-async function pack(report: Report) {
-  const stream = new Blob([JSON.stringify(report)])
-    .stream()
-    .pipeThrough(new CompressionStream("deflate-raw"));
-  return toBase64Url(new Uint8Array(await new Response(stream).arrayBuffer()));
+/** The distro image in memory. A disk over HTTP needs Range requests, and not all servers give them. */
+async function distro(): Promise<BlockDevice> {
+  const res = await fetch("/alpine.erofs");
+  if (!res.ok) throw new Error(`Cannot get the Linux image: HTTP ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return {
+    size: bytes.length,
+    readOnly: true,
+    read(offset, views) {
+      for (const view of views) {
+        view.set(bytes.subarray(offset, offset + view.length));
+        offset += view.length;
+      }
+    },
+    write() {
+      throw new Error("The distro image is read-only.");
+    },
+  };
 }
 
-async function unpack(hash: string): Promise<Report> {
-  const stream = new Blob([fromBase64Url(hash)])
-    .stream()
-    .pipeThrough(new DecompressionStream("deflate-raw"));
-  return JSON.parse(await new Response(stream).text());
+function fail(error: unknown) {
+  const box = $("error");
+  box.hidden = false;
+  box.textContent = String(error);
 }
 
-function render(r: Report) {
-  const findings = r.findings.map((f) =>
-    el(
-      "li",
-      f.severity,
-      el("strong", "", f.severity),
-      ` ${f.title} `,
-      el("small", "", phaseName(f.phase, r.days)),
-      ...(f.detail ? [el("code", "", f.detail)] : []),
-    ),
+function packageRow(p: SessionPackage, r: PackageReport | undefined, days: number) {
+  const verdict = r?.verdict ?? p.verdict;
+  const status = verdict ?? "scanning";
+  const from = r
+    ? "scanned now"
+    : p.source === "server"
+      ? "known to Airlock"
+      : p.source === "local"
+        ? "known on this computer"
+        : "";
+  const row = el(
+    "li",
+    status,
+    el("strong", "", status),
+    ` ${p.name}@${p.version} `,
+    el("small", "", from),
   );
-  const hosts = r.network
-    .filter((n) => n.kind === "tcp")
-    .map((n) =>
+  const findings = (r?.findings ?? []).filter((f) => f.severity !== "info");
+  if (findings.length) {
+    row.append(
       el(
-        "li",
-        n.allowed ? "" : "blocked",
-        `${n.allowed ? "allowed" : "blocked"}  ${n.host}:${n.port} `,
-        el("small", "", phaseName(n.phase, r.days)),
+        "ul",
+        "findings",
+        ...findings.map((f) =>
+          el(
+            "li",
+            f.severity,
+            el("strong", "", f.severity),
+            ` ${f.title} `,
+            el("small", "", phaseName(f.phase, days)),
+            ...(f.detail ? [el("code", "", f.detail)] : []),
+          ),
+        ),
       ),
     );
-  const copy = el("button", "", "Copy link to this report") as HTMLButtonElement;
-  copy.type = "button";
-  copy.onclick = async () => {
-    await navigator.clipboard.writeText(location.href);
-    copy.textContent = "Copied";
-  };
-  out.replaceChildren(
-    el("h2", `verdict ${r.verdict}`, VERDICTS[r.verdict] ?? r.verdict),
-    el("p", "meta", `${r.target} · ${r.seconds} s · ${new Date(r.startedAt).toLocaleString()}`),
-    el("ul", "findings", ...(findings.length ? findings : [el("li", "", "No findings.")])),
-    el("h3", "", "Network"),
-    el("ul", "hosts", ...(hosts.length ? hosts : [el("li", "", "No connections.")])),
-    el(
-      "details",
-      "",
-      el("summary", "", "Fake secrets that Airlock planted"),
-      el("ul", "", ...r.bait.map((b) => el("li", "", `${b.label}: ${b.where}`))),
-    ),
-    el(
-      "details",
-      "",
-      el("summary", "", `Install output (exit code ${r.install.exitCode ?? "none"})`),
-      el("pre", "", r.install.output),
-    ),
-    copy,
-  );
+  }
+  return row;
 }
 
+function render(session: Session, pending: boolean) {
+  const reports = new Map(session.report?.packages.map((r) => [`${r.name}@${r.version}`, r]));
+  const rows = session.packages.map((p) => ({ p, r: reports.get(`${p.name}@${p.version}`) }));
+  const verdicts = rows.map(({ p, r }) => r?.verdict ?? p.verdict).filter((v) => v !== undefined);
+  const days = session.report?.days ?? 30;
+  const verdict = worst(verdicts);
+  const heading = $("verdict");
+  heading.className = `verdict ${pending ? "scanning" : verdict}`;
+  heading.textContent = pending
+    ? `Scanning ${rows.length - verdicts.length} packages in this tab`
+    : TITLES[verdict];
+  $("meta").textContent =
+    `${rows.length} packages · ${new Date(session.createdAt).toLocaleString()}${session.report ? ` · scan took ${session.report.seconds} s` : ""}`;
+
+  const order: string[] = ["malicious", "suspicious", "review", "scanning", "clean"];
+  rows.sort(
+    (a, b) =>
+      order.indexOf(a.r?.verdict ?? a.p.verdict ?? "scanning") -
+      order.indexOf(b.r?.verdict ?? b.p.verdict ?? "scanning"),
+  );
+  const isClean = ({ p, r }: (typeof rows)[number]) => (r?.verdict ?? p.verdict) === "clean";
+  const clean = rows.filter(isClean);
+  $("packages").replaceChildren(
+    el(
+      "ul",
+      "packages",
+      ...rows.filter((x) => !isClean(x)).map(({ p, r }) => packageRow(p, r, days)),
+    ),
+    ...(clean.length
+      ? [
+          el(
+            "details",
+            "",
+            el("summary", "", `${clean.length} clean packages`),
+            el("ul", "packages", ...clean.map(({ p, r }) => packageRow(p, r, days))),
+          ),
+        ]
+      : []),
+  );
+  $("copy").hidden = pending;
+}
+
+async function showSession(id: string) {
+  $("check").hidden = false;
+  const session = await api<Session>(SERVER, `/api/sessions/${id}`);
+  const unknown = session.packages.filter((p) => !p.verdict);
+  const pending = !session.report && unknown.length > 0;
+  render(session, pending);
+  if (!pending) return;
+  if (!(await checkSupport()).ok) {
+    throw new Error(
+      "This browser cannot run the scan. Use Chrome 137, Firefox 153 or Safari 27, or later.",
+    );
+  }
+  const steps = $("steps");
+  session.report = await scan({
+    ...scanInput(unknown),
+    boot: async (net) => createKernel({ distro: await distro(), net, memoryMiB: 1024 }),
+    upstream: fetchRoutes(undefined, {
+      [REGISTRY]: `https://${REGISTRY}`,
+      [ALPINE_CDN]: `${SERVER}/mirror`,
+    }),
+    onStep: (step) => steps.append(el("li", "", step)),
+  });
+  await api(SERVER, `/api/sessions/${id}/report`, session.report).catch(async () => {
+    Object.assign(session, await api<Session>(SERVER, `/api/sessions/${id}`));
+  });
+  render(session, false);
+}
+
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText(location.href);
+  $("copy").textContent = "Copied";
+};
+
+const form = document.querySelector("form") as HTMLFormElement;
 form.onsubmit = async (event) => {
   event.preventDefault();
-  button.disabled = true;
-  steps.replaceChildren();
-  out.replaceChildren();
-  history.replaceState(null, "", location.pathname + location.search);
+  const specs = String(new FormData(form).get("specs")).split(/\s+/).filter(Boolean);
+  const packages = specs.map((spec) => {
+    const name = nameOf(spec) ?? spec;
+    return { name, version: spec.slice(name.length + 1) || "latest" };
+  });
   try {
-    const report = await detonate({
-      target: new FormData(form).get("target") as string,
-      boot: (net) =>
-        createKernel({ distro: `${import.meta.env.BASE_URL}alpine.erofs`, net, memoryMiB: 1024 }),
-      upstream: wispBackend(wisp),
-      onStep: (step) => steps.append(el("li", "", step)),
-    });
-    location.hash = await pack(report);
-    render(report);
+    const session = await api<Session>(SERVER, "/api/sessions", { packages });
+    location.assign(`/s/${session.id}`);
   } catch (error) {
-    out.replaceChildren(el("p", "error", String(error)));
-  } finally {
-    button.disabled = false;
+    fail(error);
   }
 };
 
-const support = await checkSupport();
-if (!support.ok) {
-  button.disabled = true;
-  out.replaceChildren(
-    el(
-      "p",
-      "error",
-      "This browser cannot run Airlock. Use Chrome 137, Firefox 153 or Safari 27, or later.",
-    ),
-  );
-}
-if (location.hash.length > 1) {
-  unpack(location.hash.slice(1)).then(render, () =>
-    out.replaceChildren(el("p", "error", "This link has a report that Airlock cannot read.")),
-  );
-}
+const id = /^\/s\/([\w-]{36})$/.exec(location.pathname)?.[1];
+if (id) showSession(id).catch(fail);
+else $("home").hidden = false;

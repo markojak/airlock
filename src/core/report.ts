@@ -1,6 +1,5 @@
 import { type Bait, findTokens } from "./bait.ts";
 import type { NetEvent } from "./network.ts";
-import type { Plan } from "./target.ts";
 import type { Trace } from "./trace.ts";
 
 export type Severity = "critical" | "high" | "medium" | "info";
@@ -13,28 +12,43 @@ export interface Finding {
   detail?: string;
 }
 
-export interface Report {
-  target: string;
+export interface PackageReport {
+  spec: string;
+  name: string;
+  version: string;
+  integrity?: string;
   verdict: Verdict;
   findings: Finding[];
   network: NetEvent[];
-  install: { exitCode: number | null; output: string };
+  /** The verdict came from a cache, not from this scan. */
+  cached?: boolean;
+}
+
+export interface Report {
+  verdict: Verdict;
+  packages: PackageReport[];
   bait: { label: string; where: string }[];
   days: number;
   startedAt: string;
   seconds: number;
+  /** The end of the npm output from the download. */
+  output: string;
 }
 
-export interface ReportInput {
-  target: string;
-  plan: Plan;
+export interface FindingsInput {
   bait: Bait;
   network: NetEvent[];
   trace: Trace;
-  install: Report["install"];
-  days: number;
-  startedAt: Date;
+  /** Commands that Airlock ran. They are not findings. */
+  ours: Set<string>;
+  extra?: Finding[];
 }
+
+export const VERDICTS: Verdict[] = ["malicious", "suspicious", "review", "clean"];
+
+/** The worst of the verdicts. */
+export const worst = (verdicts: Verdict[]): Verdict =>
+  VERDICTS.find((v) => verdicts.includes(v)) ?? "clean";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "info"];
 
@@ -79,9 +93,9 @@ const NET_TOOLS = new Set([
   "telnet",
 ]);
 
-export function buildReport(input: ReportInput): Report {
-  const { plan, bait, trace } = input;
-  const findings: Finding[] = [];
+export function buildFindings(input: FindingsInput): { verdict: Verdict; findings: Finding[] } {
+  const { bait, trace, ours } = input;
+  const findings: Finding[] = [...(input.extra ?? [])];
   const add = (f: Finding) => {
     if (!findings.some((o) => o.phase === f.phase && o.title === f.title)) findings.push(f);
   };
@@ -94,11 +108,10 @@ export function buildReport(input: ReportInput): Report {
     const parent = parentOf.get(`${phase}.${pid}`);
     return cmd ?? (parent === undefined ? `pid ${pid}` : commandOf(phase, parent));
   };
-  const ours = new Set([plan.install, plan.load]);
   for (const p of trace.procs) {
     const cmd = p.argv.join(" ").replace(/\s+/g, " ");
     argvOf.set(`${p.phase}.${p.pid}`, cmd.length > 160 ? `${cmd.slice(0, 160)}…` : cmd);
-    if (p.argv[0] === "sh" && p.argv[1] === "-c" && ours.has(p.argv[2])) continue;
+    if (p.argv[0] === "sh" && p.argv[1] === "-c" && ours.has(p.argv[2] ?? "")) continue;
     for (const t of findTokens(cmd, bait.tokens)) {
       add({
         severity: "critical",
@@ -108,7 +121,7 @@ export function buildReport(input: ReportInput): Report {
       });
     }
     const name = p.argv[0]?.split("/").pop() ?? "";
-    if (NET_TOOLS.has(name) && !p.argv.includes(plan.spec)) {
+    if (NET_TOOLS.has(name)) {
       add({ severity: "medium", phase: p.phase, title: `Ran ${name}`, detail: cmd });
     } else if (p.phase === "install" && name === "sh" && p.argv[1] === "-c") {
       add({ severity: "info", phase: p.phase, title: "Ran an install script", detail: p.argv[2] });
@@ -163,38 +176,28 @@ export function buildReport(input: ReportInput): Report {
         : top === "medium"
           ? "review"
           : "clean";
-  return {
-    target: input.target,
-    verdict,
-    findings,
-    network: input.network,
-    install: input.install,
-    bait: bait.tokens.map(({ label, where }) => ({ label, where })),
-    days: input.days,
-    startedAt: input.startedAt.toISOString(),
-    seconds: Math.round((Date.now() - input.startedAt.getTime()) / 1000),
-  };
+  return { verdict, findings };
 }
 
 export function phaseName(phase: string, days: number) {
-  if (phase === "install") return "during install";
+  if (phase === "download") return "during download";
+  if (phase === "install") return "in an install script";
   if (phase === "load") return "on import";
   return `on import, ${days} days later`;
 }
 
 export function formatReport(r: Report): string {
-  const lines = [`Target:  ${r.target}`, `Verdict: ${r.verdict.toUpperCase()}`, ""];
-  if (!r.findings.length) lines.push("No findings.");
-  for (const f of r.findings) {
-    lines.push(`${f.severity.toUpperCase().padEnd(9)}${f.title} (${phaseName(f.phase, r.days)})`);
-    if (f.detail) lines.push(`         ${f.detail}`);
+  const lines = [`Verdict: ${r.verdict.toUpperCase()} (${r.packages.length} packages)`];
+  for (const p of r.packages) {
+    const from = p.cached ? " (from cache)" : "";
+    lines.push("", `${p.name}@${p.version}  ${p.verdict.toUpperCase()}${from}`);
+    for (const f of p.findings) {
+      lines.push(
+        `  ${f.severity.toUpperCase().padEnd(9)}${f.title} (${phaseName(f.phase, r.days)})`,
+      );
+      if (f.detail) lines.push(`           ${f.detail}`);
+    }
   }
-  lines.push("", "Network:");
-  for (const e of r.network.filter((n) => n.kind === "tcp")) {
-    lines.push(
-      `  ${e.allowed ? "allowed" : "blocked"}  ${e.host}:${e.port}  (${phaseName(e.phase, r.days)})`,
-    );
-  }
-  lines.push("", `Install exit code ${r.install.exitCode ?? "none"}. Time: ${r.seconds} s.`);
+  lines.push("", `Time: ${r.seconds} s.`);
   return lines.join("\n");
 }

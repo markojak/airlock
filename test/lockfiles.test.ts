@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseBunLock, parseNpmLock, parsePnpmLock, parseYarnLock } from "../src/hook/lockfiles.ts";
+
+const MS =
+  "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==";
+const IS =
+  "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==";
+const expected = [
+  { name: "@types/ms", version: "2.1.0", integrity: MS },
+  { name: "is-number", version: "7.0.0", integrity: IS },
+];
+
+test("reads package-lock.json, and skips the root and links", () => {
+  const lock = {
+    lockfileVersion: 3,
+    packages: {
+      "": { name: "x", version: "1.0.0" },
+      "node_modules/@types/ms": { version: "2.1.0", integrity: MS },
+      "node_modules/is-number": { version: "7.0.0", integrity: IS },
+      "node_modules/local": { resolved: "packages/local", link: true },
+      "node_modules/tar": { version: "1.0.0", resolved: "file:vendor/tar.tgz", integrity: IS },
+    },
+  };
+  assert.deepEqual(parseNpmLock(JSON.stringify(lock)), [
+    ...expected,
+    { name: "tar", version: "1.0.0", integrity: IS, file: "vendor/tar.tgz" },
+  ]);
+});
+
+test("reads pnpm-lock.yaml", () => {
+  const lock = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      is-number:
+        specifier: 7.0.0
+        version: 7.0.0
+
+packages:
+
+  '@types/ms@2.1.0':
+    resolution: {integrity: ${MS}}
+
+  is-number@7.0.0:
+    resolution: {integrity: ${IS}}
+    engines: {node: '>=0.12.0'}
+
+  tar@file:vendor/tar.tgz:
+    resolution: {integrity: ${IS}, tarball: file:vendor/tar.tgz}
+    version: 1.0.0
+
+  repo@git+https://github.com/x/repo.git#abc:
+    resolution: {tarball: https://codeload.github.com/x/repo/tar.gz/abc}
+
+snapshots:
+
+  '@types/ms@2.1.0': {}
+`;
+  assert.deepEqual(parsePnpmLock(lock), [
+    ...expected,
+    { name: "tar", version: "1.0.0", integrity: IS, file: "vendor/tar.tgz" },
+  ]);
+});
+
+test("reads bun.lock", () => {
+  const lock = `{
+  "lockfileVersion": 2,
+  "workspaces": { "": { "name": "x", "dependencies": { "is-number": "7.0.0", }, }, },
+  "packages": {
+    "@types/ms": ["@types/ms@2.1.0", "", {}, "${MS}"],
+
+    "is-number": ["is-number@7.0.0", "", {}, "${IS}"],
+
+    "tar": ["tar@../vendor/tar.tgz", {}, "${IS}"],
+  }
+}`;
+  assert.deepEqual(parseBunLock(lock), [
+    ...expected,
+    { name: "tar", version: "local", integrity: IS, file: "../vendor/tar.tgz" },
+  ]);
+});
+
+test("reads yarn.lock, classic and berry", () => {
+  const classic = `# yarn lockfile v1
+
+
+"@types/ms@^2.1.0":
+  version "2.1.0"
+  resolved "https://registry.yarnpkg.com/@types/ms/-/ms-2.1.0.tgz"
+  integrity ${MS}
+
+is-number@^7.0.0, is-number@~7.0.0:
+  version "7.0.0"
+  integrity ${IS}
+`;
+  assert.deepEqual(parseYarnLock(classic), expected);
+  const berry = `__metadata:
+  version: 8
+
+"is-number@npm:^7.0.0":
+  version: 7.0.0
+  resolution: "is-number@npm:7.0.0"
+  checksum: 10c0/abc
+
+"x@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "x@workspace:."
+`;
+  assert.deepEqual(parseYarnLock(berry), [{ name: "is-number", version: "7.0.0", integrity: "" }]);
+});

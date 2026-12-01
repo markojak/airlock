@@ -14,5 +14,6 @@
     "verbatimModuleSyntax": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": ["src", "test", "web", "scripts"]
+  "include": ["src", "test", "web", "scripts"],
+  "exclude": ["worker"]
 }

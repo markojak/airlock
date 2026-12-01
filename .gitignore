@@ -3,3 +3,5 @@ dist/
 web/dist/
 web/public/alpine.erofs
 *.tgz
+.dev.vars
+.wrangler/

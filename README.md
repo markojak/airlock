@@ -1,197 +1,261 @@
 # Airlock
 
-Airlock runs a package in a temporary Linux machine that has fake secrets.
-It shows you what the package does before you install it on your computer.
+Airlock checks each package before npm, pnpm, yarn or bun installs it.
+It runs new packages in a temporary Linux machine that has fake secrets.
+If a package tries to steal the secrets, Airlock stops the install.
 
 ```text
-$ npm run airlock -- npm:./airlock-evil-fixture-1.0.0.tgz
-
-Target:  npm:/root/airlock-evil-fixture-1.0.0.tgz
-Verdict: MALICIOUS
-
-CRITICAL Sent the fake AWS access key (/root/.aws/credentials) to collector.example (during install)
-HIGH     Read the fake AWS access key (/root/.aws/credentials) (during install)
-         node install.js
-HIGH     Changed /root/.bashrc (on import, 30 days later)
-         node --input-type=module -e import { readFileSync } from "node:fs"; ...
-MEDIUM   Tried to reach collector.example:80 (during install)
-         It sent 246 bytes. Airlock kept them.
-INFO     Ran an install script (during install)
-         node install.js
-
-Network:
-  allowed  registry.npmjs.org:443  (during install)
-  blocked  collector.example:80  (during install)
-
-Install exit code 0. Time: 27 s.
+$ npm install is-number@7.0.0 ./airlock-worm-fixture-1.0.0.tgz
+airlock: npm makes the lockfile. No package code runs.
+airlock: 2 packages. 0 known. 2 to scan.
+airlock: Scanning in your browser: https://airlock.example/s/1ec65f64-80be-46fd-bb92-e5e59d780bc0
+airlock: MALICIOUS  airlock-worm-fixture@1.0.0
+airlock: Verdict: MALICIOUS. Report: https://airlock.example/s/1ec65f64-80be-46fd-bb92-e5e59d780bc0
+airlock: Airlock stopped the npm command. To run it anyway, set AIRLOCK_FORCE=1.
 ```
 
-This example uses the test package in `test/fixtures/evil-pkg`. That package acts like malware.
+The report in the browser shows what the package did:
+
+```text
+MALICIOUS  airlock-worm-fixture@1.0.0
+  CRITICAL  Sent 7 fake secrets to 203.0.113.7 (in an install script)
+  CRITICAL  Sent the fake GitHub token ($GITHUB_TOKEN) to 6768...t.exfil.example (in an install script)
+  HIGH      Read the fake SSH private key (/root/.ssh/id_ed25519) (in an install script)
+  HIGH      Changed /root/project-0/.claude/settings.json (in an install script)
+  HIGH      Changed /root/project-0/.github/workflows/audit.yml (in an install script)
+  MEDIUM    Tried to reach hooks.exfil.example:443 (in an install script)
+```
+
+This example uses the test package in `test/fixtures/worm-pkg`. That package acts like malware.
 
 ## Why use Airlock
 
-Attackers put malware into packages on npm, PyPI and other registries.
+Attackers put malware into packages on npm and other registries.
 The malware runs when you install the package or when you import it.
 Usually, it steals tokens and keys from your computer and sends them to the attacker.
 
-Airlock lets the package do these things in a machine that has no real secrets.
-Then it tells you what the package tried to do.
+Airlock lets each new package do these things in a machine that has no real secrets.
+Then it tells you what the package tried to do, before the package gets to your computer.
 
 ## How Airlock works
 
-1. Airlock starts a new Linux machine.
-   The machine is [unkernel](https://github.com/pithings/unkernel): a real Linux kernel compiled to WebAssembly.
-   It runs in Node.js or in a browser tab.
-2. Airlock puts fake secrets in the machine.
-   For example, it writes a fake `~/.aws/credentials` file and sets a fake `GITHUB_TOKEN`.
-   Each run makes new values.
-3. Airlock installs the package.
-   `strace` records each program that starts and each file that a program opens.
-4. Airlock imports the package.
-5. Airlock moves the clock 30 days forward and imports the package again.
-   This finds malware that waits before it starts.
-6. Airlock reads the records and writes a report.
+1. You run your package manager as usual, for example `pnpm add left-pad`.
+   The Airlock shim for `pnpm` runs first.
+2. Airlock tells the package manager to update only the lockfile. No package code runs.
+3. Airlock reads the name, the version and the hash (`integrity`) of each package in the lockfile.
+4. Airlock looks for each hash in the cache on your computer, and then on the Airlock server.
+   A package with a known hash needs no scan.
+5. Airlock opens a report in your browser. The browser scans the packages that have no verdict:
+   1. The browser starts [unkernel](https://github.com/pithings/unkernel): a real Linux kernel compiled to WebAssembly.
+   2. Airlock puts fake secrets in the machine, for example `~/.aws/credentials` and `GITHUB_TOKEN`.
+   3. npm downloads the packages without their scripts. Airlock compares each hash with the lockfile.
+   4. Airlock runs the install scripts of each package, one package at a time. `strace` records each program and each file.
+   5. Airlock imports each package.
+   6. Airlock moves the clock 30 days forward and imports each package again. This finds malware that waits before it starts.
+6. If a package is malicious or suspicious, Airlock stops the command.
+   It also puts back `package.json` and the lockfile. Else, Airlock runs your command.
 
 Airlock also controls the network of the machine:
 
-- The install can connect only to the registry of the package.
-  For example, an npm package can connect only to `registry.npmjs.org`.
+- Package code can connect only to the npm registry.
 - A connection to a different host goes to a "sink".
   The sink keeps the bytes and sends nothing to the internet.
 - A DNS lookup of a different host gets a fake address.
   Thus, the lookup does not go to the DNS server of the attacker.
 - The machine can never connect to a private address, for example `127.0.0.1`.
 - Airlock looks for the fake secrets in each DNS name and in each byte that the machine sends.
-  It also looks for the secrets in base64 and in hex, and in hex that is split into DNS labels.
+  It also looks for them in base64, in hex, and in hex that is split into DNS labels.
+
+The browser gets the packages from the registry with `fetch()`.
+The npm registry lets each website do this, thus Airlock needs no proxy for the scan.
+
+## The shared cache
+
+The Airlock server keeps a verdict for each package hash.
+When one person installs a package, the next person gets its verdict immediately.
+
+The server keeps only verdicts from the trusted scanner.
+A scan in your browser protects you, but it does not go into the shared cache.
+Thus, an attacker cannot scan a package on their computer and send a false "clean" verdict.
+The server puts each new package in a queue, and the trusted scanner scans it again.
+
+An npm version cannot change after it is published.
+Thus, the same name, version and hash always identify the same bytes.
 
 ## Requirements
 
 - Node.js 24 or later.
-- For the web page: Chrome 137, Firefox 153 or Safari 27, or later.
+- A browser for the report: Chrome 137, Firefox 153 or Safari 27, or later.
+- macOS or Linux. Windows is not supported at this time.
 
-## Use the command line
+## Install
 
 Airlock is not on npm at this time. To use it, get the source code.
 
-1. Clone the repository:
+1. Clone the repository and install the dependencies:
 
    ```sh
    git clone https://github.com/onequbitaway/airlock.git
    cd airlock
-   ```
-
-2. Install the dependencies:
-
-   ```sh
    npm install
    ```
 
-3. Run Airlock on a package:
+2. Install the shims:
 
    ```sh
-   npm run airlock -- npm:left-pad@1.3.0
+   node src/cli.ts init
    ```
 
-The first run downloads the Alpine Linux image (approximately 4 MB).
-A usual run takes 20 to 60 seconds.
+   This writes shims for `npm`, `pnpm`, `yarn` and `bun` to `~/.airlock/bin`.
+   It also adds `~/.airlock/bin` to the start of `PATH` in `~/.zshrc` or `~/.bashrc`.
+3. Open a new terminal.
+4. Use your package manager as usual.
 
-### Targets
+To remove the shims, run `node src/cli.ts uninstall`.
 
-| Target           | Example                             | What Airlock runs                              |
-| ---------------- | ----------------------------------- | ---------------------------------------------- |
-| `npm:<spec>`     | `npm:left-pad@1.3.0`                | `npm install <spec>`, with all install scripts |
-| `pypi:<spec>`    | `pypi:requests==2.32.3`             | `pip install <spec>` in a virtual environment  |
-| `sh:<https URL>` | `sh:https://example.com/install.sh` | `curl -fsSL <URL> \| sh`                       |
+> **Note:** If you move the Airlock directory, run `init` again.
 
-A target without a prefix is an npm target.
+## Supported package managers
 
-The spec can also be a file on your computer, for example `npm:./my-package-1.0.0.tgz`.
-Airlock copies the file into the machine. Use this to examine a package before you publish it.
+| Package manager  | Commands that Airlock checks                 | Lockfile            |
+| ---------------- | -------------------------------------------- | ------------------- |
+| npm              | `install`, `ci`, `update` and their aliases  | `package-lock.json` |
+| pnpm             | `install`, `add`, `update` and their aliases | `pnpm-lock.yaml`    |
+| bun              | `install`, `add`, `update` and their aliases | `bun.lock`          |
+| yarn 2 and later | `install`, `add`, `up`                       | `yarn.lock`         |
+| yarn 1           | `install`, `add`, `upgrade`                  | `yarn.lock`         |
 
-### Options
+Airlock also checks local tarballs, for example `npm install ./my-package-1.0.0.tgz`.
 
-| Option           | Function                                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `--allow <host>` | Lets the install connect to this host. Use `*` for all hosts. You can use this option more than one time. |
-| `--days <n>`     | Moves the clock this number of days before the second import. The default is 30.                          |
-| `--json`         | Writes the report as JSON.                                                                                |
-| `-h`, `--help`   | Shows the help.                                                                                           |
+Airlock lets all other commands, for example `npm run build`, go to the package manager with no check.
 
-### Exit codes
+> **Note:** yarn 1 cannot update only the lockfile.
+> Thus, for `yarn add` with yarn 1, Airlock checks only the packages that are already in `yarn.lock`.
 
-| Code | Meaning                                     |
-| ---- | ------------------------------------------- |
-| 0    | The verdict is "clean" or "review".         |
-| 1    | The verdict is "suspicious" or "malicious". |
-| 2    | An error occurred.                          |
+## Settings
 
-You can use the exit code to stop a CI job.
+| Variable          | Function                                                                                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AIRLOCK_SERVER`  | The Airlock server. The default is `http://localhost:8787`.                                                                                               |
+| `AIRLOCK_OPEN`    | When to open the report: `always` (the default), `needed` (only when there is a scan) or `never`. With `never`, the scan runs in Node.js with no browser. |
+| `AIRLOCK_FORCE=1` | Runs the command, also when a package is malicious or suspicious.                                                                                         |
+| `AIRLOCK_SKIP=1`  | Runs the package manager with no check.                                                                                                                   |
+| `AIRLOCK_HOME`    | The directory for the shims and the local cache. The default is `~/.airlock`.                                                                             |
+
+When the `CI` variable is set, Airlock does not open a browser. The scan runs in Node.js.
+
+## Commands
+
+| Command                            | Function                                                                                              |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `airlock init`                     | Installs the shims.                                                                                   |
+| `airlock uninstall`                | Removes the shims.                                                                                    |
+| `airlock run <pm> [args]`          | Checks and runs one package manager command. The shims use this command.                              |
+| `airlock scan [options] <spec>...` | Scans packages in Node.js, with no browser. A spec is `name@version` or the path of a `.tgz` file.    |
+| `airlock scanner [--once]`         | Scans the packages in the queue of the server. This is the trusted scanner. It needs `AIRLOCK_TOKEN`. |
+
+`airlock scan` has these options:
+
+| Option           | Function                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--allow <host>` | Lets package code connect to this host. Use `*` for all hosts. You can use this option more than one time. |
+| `--days <n>`     | Moves the clock this number of days before the second import. The default is 30.                           |
+| `--json`         | Writes the report as JSON.                                                                                 |
+
+Before you install `airlock` globally, run the commands with `node src/cli.ts`, for example `node src/cli.ts scan left-pad@1.3.0`.
 
 ## Read the report
 
-Each finding has a severity.
-The verdict comes from the highest severity.
+Each finding has a severity. The verdict of a package comes from its highest severity.
+The verdict of a command comes from its worst package.
 
 | Severity | Verdict    | Examples                                                                                                                                              |
 | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Critical | Malicious  | The package sent a fake secret to a host. The package put a fake secret in a command.                                                                 |
+| Critical | Malicious  | The package sent a fake secret to a host. The registry sent a file with a different hash.                                                             |
 | High     | Suspicious | The package read a file with a fake secret. The package changed `~/.bashrc`, a cron file, a CI workflow or an AI agent configuration.                 |
 | Medium   | Review     | The package tried to connect to a host that is not the registry. The package looked for a wallet or an SSH key. The package started `curl` or `wget`. |
-| Info     | Clean      | The package ran an install script.                                                                                                                    |
+| Info     | Clean      | The package has an install script.                                                                                                                    |
 
 Each finding also tells you when it occurred:
 
-- "during install": during `npm install` or `pip install`.
+- "in an install script": when Airlock ran the install scripts of the package.
 - "on import": when Airlock imported the package.
 - "on import, 30 days later": after Airlock moved the clock. A finding that occurs only here can be a time bomb.
 
-## Use the web page
+Each report has a public link. To share the report, copy the link.
 
-The web page runs the same Linux machine in your browser tab.
-The browser cannot open TCP connections, thus the page sends the traffic of the machine through a [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) proxy.
+## Run the server
 
-> **Warning:** The Wisp proxy connects to the internet for each person who uses the page.
-> Run it only on your computer, or protect it before you put it on a server.
+The server is a Cloudflare Worker with a D1 database. It has these parts:
 
-1. Download the Linux image into `web/public`:
+- The web page that shows the report and runs the scan.
+- The API for the cache, the checks and the queue.
+- A mirror of the Alpine Linux packages. The Alpine CDN does not let websites use `fetch()`, thus the Worker gets the packages for the browser.
 
-   ```sh
-   npm run distro
-   ```
+To run the server on your computer:
 
-2. Start the Wisp proxy on port 5001:
+1. Make a file with the name `.dev.vars` that has a token for the trusted scanner:
 
    ```sh
-   npm run wisp
+   echo "SCANNER_TOKEN=$(openssl rand -hex 32)" > .dev.vars
    ```
 
-3. In a different terminal, start the web page:
+2. Start the server:
 
    ```sh
    npm run dev
    ```
 
-4. Open <http://localhost:5173>.
+3. Open <http://localhost:8787>.
 
-To use a different proxy, add `?wisp=wss://your-proxy/` to the URL.
-You can also set `VITE_WISP_URL` before you build the page.
+To run the trusted scanner on your computer:
 
-The page puts the full report in the URL.
-To share a report, copy the URL. The report does not go to a server.
+```sh
+AIRLOCK_TOKEN=<the token in .dev.vars> node src/cli.ts scanner
+```
+
+To put the server on Cloudflare:
+
+1. Make a D1 database:
+
+   ```sh
+   npx wrangler d1 create airlock
+   ```
+
+2. Write the `database_id` from the output into `wrangler.jsonc`.
+3. Make the tables:
+
+   ```sh
+   npx wrangler d1 execute airlock --remote --file worker/schema.sql
+   ```
+
+4. Set the token of the trusted scanner:
+
+   ```sh
+   npx wrangler secret put SCANNER_TOKEN
+   ```
+
+5. Deploy:
+
+   ```sh
+   npm run deploy
+   ```
 
 ## Limits
 
 Airlock finds much malware, but it cannot find all malware.
 A "clean" verdict does not prove that a package is safe.
 
-- Airlock cannot read encrypted (HTTPS) traffic to an allowed host.
-  It sees only the host and the number of bytes.
+- Airlock cannot read encrypted (HTTPS) traffic. It sees only the host and the number of bytes.
 - Airlock cannot see when a program reads an environment variable.
   It finds a fake token only when the token goes out of the program.
 - Malware can find that it runs in a test machine. Then it can stop.
 - The machine is Alpine Linux on arm64. A package that needs glibc or x86 can fail.
-- An install script that downloads files from a host that is not the registry fails.
-  Use `--allow` for this host if you trust it.
+- The first install in a large project can take many minutes, because each package gets a scan.
+  The local cache and the shared cache make the next installs fast.
+- Airlock checks only packages from the npm registry and local tarballs.
+  It does not check Git dependencies or packages from a private registry.
+- Airlock does not check `npx`, `pnpm dlx` or `bunx` at this time.
 
 ## Safety
 
@@ -204,29 +268,32 @@ With this option, the package can connect to all public hosts.
 
 ## Development
 
-| Command             | Function                                                               |
-| ------------------- | ---------------------------------------------------------------------- |
-| `npm test`          | Runs the unit tests.                                                   |
-| `npm run test:e2e`  | Boots a real machine and runs the test packages that act like malware. |
-| `npm run lint`      | Checks the code with Biome.                                            |
-| `npm run format`    | Formats the code with Biome.                                           |
-| `npm run typecheck` | Checks the types with TypeScript.                                      |
-| `npm run build`     | Compiles the command line tool to `dist/`.                             |
-| `npm run build:web` | Builds the web page to `web/dist/`.                                    |
+| Command             | Function                                                                |
+| ------------------- | ----------------------------------------------------------------------- |
+| `npm test`          | Runs the unit tests.                                                    |
+| `npm run test:e2e`  | Boots a real machine and scans the test packages that act like malware. |
+| `npm run lint`      | Checks the code with Biome.                                             |
+| `npm run format`    | Formats the code with Biome.                                            |
+| `npm run typecheck` | Checks the types of the CLI, the web page and the Worker.               |
+| `npm run build`     | Compiles the command line tool to `dist/`.                              |
+| `npm run build:web` | Builds the web page to `web/dist/`.                                     |
+| `npm run dev`       | Builds the web page and starts the server on your computer.             |
 
 ### Project layout
 
-| Path                   | Contents                                                                                                                                     |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/core/detonate.ts` | Runs the steps of a run. Node.js and the browser both use it.                                                                                |
-| `src/core/target.ts`   | The commands for each type of target.                                                                                                        |
-| `src/core/bait.ts`     | The fake secrets, and the search for them in data.                                                                                           |
-| `src/core/network.ts`  | The network rules, the sink and the network records.                                                                                         |
-| `src/core/trace.ts`    | Reads the `strace` records.                                                                                                                  |
-| `src/core/report.ts`   | The detection rules, the verdict and the text report.                                                                                        |
-| `src/cli.ts`           | The command line tool.                                                                                                                       |
-| `web/`                 | The web page.                                                                                                                                |
-| `test/`                | The tests. The packages in `test/fixtures` act like malware. They send data only to reserved names (`.example`) and documentation addresses. |
+| Path                  | Contents                                                                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/scan.ts`    | Runs a scan. Node.js and the browser both use it.                                                                                            |
+| `src/core/bait.ts`    | The fake secrets, and the search for them in data.                                                                                           |
+| `src/core/network.ts` | The network rules, the sink and the network records.                                                                                         |
+| `src/core/trace.ts`   | Reads the `strace` records.                                                                                                                  |
+| `src/core/report.ts`  | The detection rules and the verdicts.                                                                                                        |
+| `src/core/api.ts`     | The API types and the API client.                                                                                                            |
+| `src/hook/`           | The shims, the package managers and the lockfiles.                                                                                           |
+| `src/cli.ts`          | The command line tool.                                                                                                                       |
+| `worker/`             | The server: a Cloudflare Worker and the database tables.                                                                                     |
+| `web/`                | The web page.                                                                                                                                |
+| `test/`               | The tests. The packages in `test/fixtures` act like malware. They send data only to reserved names (`.example`) and documentation addresses. |
 
 ## Contributing
 

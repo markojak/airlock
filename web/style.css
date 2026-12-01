@@ -40,6 +40,11 @@ h1 {
   font-size: 2rem;
 }
 
+h1 a {
+  color: inherit;
+  text-decoration: none;
+}
+
 .lead,
 .hint,
 .meta,
@@ -107,27 +112,60 @@ button:disabled {
   background: var(--ok);
 }
 
-.findings,
-.hosts {
+.verdict.scanning {
+  background: var(--info);
+}
+
+.packages,
+.findings {
   padding: 0;
   list-style: none;
 }
 
-.findings li,
-.hosts li {
+.packages > li {
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--line);
+  font-family: ui-monospace, monospace;
+  font-size: 0.875rem;
 }
 
+.findings {
+  margin: 0.5rem 0 0 1.5rem;
+  font-family: system-ui, sans-serif;
+}
+
+.findings li {
+  padding: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.packages strong,
 .findings strong {
   display: inline-block;
-  width: 5.5rem;
+  width: 6rem;
   text-transform: uppercase;
   font-size: 0.75rem;
 }
 
-.critical strong {
+.critical strong,
+.malicious > strong {
   color: var(--critical);
+}
+
+.suspicious > strong {
+  color: var(--high);
+}
+
+.review > strong {
+  color: var(--medium);
+}
+
+.clean > strong {
+  color: var(--ok);
+}
+
+.scanning > strong {
+  color: var(--info);
 }
 
 .high strong {
@@ -152,15 +190,6 @@ pre {
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-all;
-}
-
-.hosts {
-  font-family: ui-monospace, monospace;
-  font-size: 0.875rem;
-}
-
-.blocked {
-  color: var(--critical);
 }
 
 .error {

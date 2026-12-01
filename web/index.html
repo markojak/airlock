@@ -4,30 +4,44 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Airlock</title>
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <main>
-      <h1>Airlock</h1>
-      <p class="lead">
-        Run a package in a temporary Linux machine with fake secrets. See what it does before you
-        install it. The machine runs in this tab.
-      </p>
-      <form>
-        <input
-          name="target"
-          required
-          placeholder="npm:left-pad@1.3.0"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Target"
-        />
-        <button type="submit">Run</button>
-      </form>
-      <p class="hint">Use npm:&lt;package&gt;, pypi:&lt;package&gt; or sh:&lt;https URL&gt;.</p>
-      <ol id="steps"></ol>
-      <section id="report" aria-live="polite"></section>
+      <h1><a href="/">Airlock</a></h1>
+      <section id="home" hidden>
+        <p class="lead">
+          Airlock checks each package before npm, pnpm, yarn or bun installs it. It runs new
+          packages in a temporary Linux machine with fake secrets, in your browser. If a package
+          tries to steal the secrets, Airlock stops the install.
+        </p>
+        <h2>Check all installs</h2>
+        <pre><code>npx pkg-airlock init</code></pre>
+        <p class="hint">
+          Then use your package manager as usual. Each install opens a report here.
+        </p>
+        <h2>Check packages now</h2>
+        <form>
+          <input
+            name="specs"
+            required
+            placeholder="is-number@7.0.0 left-pad"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Packages"
+          />
+          <button type="submit">Check</button>
+        </form>
+      </section>
+      <section id="check" hidden>
+        <h2 id="verdict" class="verdict scanning">Loading the check</h2>
+        <p id="meta" class="meta"></p>
+        <ol id="steps"></ol>
+        <div id="packages"></div>
+        <button id="copy" type="button" hidden>Copy link to this report</button>
+      </section>
+      <p id="error" class="error" hidden></p>
     </main>
-    <script type="module" src="./main.ts"></script>
+    <script type="module" src="/main.ts"></script>
   </body>
 </html>
