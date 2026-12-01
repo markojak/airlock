@@ -1,5 +1,6 @@
 import type { KernelHandle, NetBackend } from "unkernel";
 import { makeBait } from "./bait.ts";
+import { cargo, gem, go, shell, vsix } from "./ecosystems/more.ts";
 import { npm } from "./ecosystems/npm.ts";
 import { pypi } from "./ecosystems/pypi.ts";
 import type { Ecosystem, EcosystemName, Item, ScanPackage } from "./ecosystems/types.ts";
@@ -32,8 +33,8 @@ export { shQuote };
 
 export interface ScanOptions {
   packages: ScanPackage[];
-  /** Boots a guest that uses `net`. Node.js and the browser each give their own. */
-  boot: (net: NetBackend) => Promise<KernelHandle>;
+  /** Boots a guest that uses `net`, with this much memory. Node.js and the browser each give their own. */
+  boot: (net: NetBackend, memoryMiB: number) => Promise<KernelHandle>;
   /**
    * Where allowed traffic goes. It must answer `guestRoutes()` over plain HTTP, and connect to
    * the download hosts.
@@ -49,7 +50,7 @@ export interface ScanOptions {
   signal?: AbortSignal;
 }
 
-const ECOSYSTEMS: Record<EcosystemName, Ecosystem> = { npm, pypi };
+const ECOSYSTEMS: Record<EcosystemName, Ecosystem> = { npm, pypi, sh: shell, go, cargo, gem, vsix };
 
 /**
  * Hosts that install scripts often download from. Package code may reach them, so that a
@@ -119,8 +120,10 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const signal = (ms: number) =>
     AbortSignal.any([AbortSignal.timeout(ms), ...(opts.signal ? [opts.signal] : [])]);
 
+  // The root file system is in memory. The Go and Rust tool chains need more space.
+  const big = opts.packages.some((p) => p.ecosystem === "go" || p.ecosystem === "cargo");
   step("Starting Linux");
-  const vm = await opts.boot(net);
+  const vm = await opts.boot(net, big ? 3072 : 1024);
   try {
     const sh = async (what: string, cmd: string, input?: string | Uint8Array, user = "root") => {
       const r = await vm.exec("sh", ["-c", cmd], { user, input, signal: signal(SETUP_TIMEOUT) });

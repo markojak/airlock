@@ -1,6 +1,6 @@
 import type { ExecResult } from "unkernel";
 
-export type EcosystemName = "npm" | "pypi";
+export type EcosystemName = "npm" | "pypi" | "sh" | "go" | "cargo" | "gem" | "vsix";
 
 /** A package to scan. */
 export interface ScanPackage {

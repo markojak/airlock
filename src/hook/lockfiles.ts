@@ -1,3 +1,4 @@
+import type { EcosystemName } from "../core/ecosystems/types.ts";
 /** A package in a lockfile. */
 export interface LockedPackage {
   name: string;
@@ -9,7 +10,7 @@ export interface LockedPackage {
   /** Set when Airlock cannot scan the package: it comes from Git or from a URL that is not the registry. */
   unchecked?: "git" | "url";
   /** Default npm. */
-  ecosystem?: "npm" | "pypi";
+  ecosystem?: EcosystemName;
   /** PyPI: all hashes that the lockfile allows, as `sha256:<hex>`. */
   hashes?: string[];
   /** A requirement with no exact version. The scan resolves it. */
@@ -199,4 +200,45 @@ export function parsePythonLock(text: string): LockedPackage[] {
         },
       ];
     });
+}
+
+/** go.sum: each module with its h1 hash. Lines for go.mod files only are skipped. */
+export function parseGoSum(text: string): LockedPackage[] {
+  return unique(
+    text.split("\n").flatMap((line): LockedPackage[] => {
+      const [name, version, hash] = line.trim().split(/\s+/);
+      if (!name || !version || !hash || version.endsWith("/go.mod")) return [];
+      return [{ ecosystem: "go", name, version, integrity: hash }];
+    }),
+  );
+}
+
+/** Cargo.lock: the crates from crates.io, with their sha256 checksums. */
+export function parseCargoLock(text: string): LockedPackage[] {
+  return text.split("[[package]]").flatMap((block): LockedPackage[] => {
+    const name = /^name = "([^"]+)"/m.exec(block)?.[1];
+    const version = /^version = "([^"]+)"/m.exec(block)?.[1];
+    const checksum = /^checksum = "([0-9a-f]{64})"/m.exec(block)?.[1];
+    if (!name || !version) return [];
+    if (/^source = "git\+/m.test(block))
+      return [{ ecosystem: "cargo", name, version, integrity: "", unchecked: "git" }];
+    return checksum ? [{ ecosystem: "cargo", name, version, integrity: `sha256:${checksum}` }] : [];
+  });
+}
+
+/** Gemfile.lock: the gems from a gem server, with sha256 checksums when the lockfile has them. */
+export function parseGemfileLock(text: string): LockedPackage[] {
+  const checksums = new Map(
+    [...text.matchAll(/^ {2}(\S+) \(([^)]+)\) sha256=([0-9a-f]{64})$/gm)].map((m) => [
+      `${m[1]}@${m[2]}`,
+      m[3],
+    ]),
+  );
+  const gems = /^GEM\n[\s\S]*?^ {2}specs:\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
+  return [...gems.matchAll(/^ {4}(\S+) \(([^)-]+)(?:-[^)]+)?\)$/gm)].map(
+    ([, name = "", version = ""]) => {
+      const sha = checksums.get(`${name}@${version}`);
+      return { ecosystem: "gem" as const, name, version, integrity: sha ? `sha256:${sha}` : "" };
+    },
+  );
 }

@@ -1,4 +1,5 @@
 import { type Bait, findTokens } from "./bait.ts";
+import type { EcosystemName } from "./ecosystems/types.ts";
 import { ENV_TRAP_DIR } from "./guest.ts";
 import type { NetEvent } from "./network.ts";
 import type { Trace } from "./trace.ts";
@@ -15,7 +16,7 @@ export interface Finding {
 
 export interface PackageReport {
   spec: string;
-  ecosystem?: "npm" | "pypi";
+  ecosystem?: EcosystemName;
   name: string;
   version: string;
   /** The hash of the file that the scan got. */

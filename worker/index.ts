@@ -18,7 +18,21 @@ const SESSION_DAYS = 7;
 const RESCAN_DAYS = 30;
 /** D1 accepts at most 100 bound values in one statement. */
 const CHUNK = 90;
-const MIRROR = /^\/mirror\/alpine\/v\d+\.\d+\/(main|community)\/aarch64\/[\w.+-]+$/;
+/** The hosts that do not let a page use fetch(), and the paths that the guest needs from them. */
+const MIRRORS: [RegExp, string][] = [
+  [
+    /^\/mirror(\/alpine\/v\d+\.\d+\/(main|community)\/aarch64\/[\w.+-]+)$/,
+    "https://dl-cdn.alpinelinux.org",
+  ],
+  [
+    /^\/mirror\/crates-index(\/(config\.json|[\w-]{1,2}(\/[\w-]{1,2})?\/[\w-]+))$/,
+    "https://index.crates.io",
+  ],
+  [
+    /^\/mirror\/rubygems(\/(api\/v1\/[\w./-]+|gems\/[\w.-]+\.gem|info\/[\w.-]+|quick\/Marshal\.4\.8\/[\w.-]+\.gemspec\.rz|(latest_)?specs\.4\.8\.gz|versions))$/,
+    "https://rubygems.org",
+  ],
+];
 
 class HttpError extends Error {
   status: number;
@@ -48,7 +62,7 @@ function same(a: string, b: string) {
   return x.byteLength === y.byteLength && crypto.subtle.timingSafeEqual(x, y);
 }
 
-const INTEGRITY = /^(sha\d+-[\w+/=]{20,200}|sha256:[0-9a-f]{64})$/;
+const INTEGRITY = /^(sha\d+-[\w+/=]{20,200}|sha256:[0-9a-f]{64}|h1:[\w+/=]{40,50})$/;
 
 function checkPackages(value: unknown): SessionPackage[] {
   if (!Array.isArray(value) || value.length > MAX_PACKAGES)
@@ -75,7 +89,8 @@ function checkPackages(value: unknown): SessionPackage[] {
       (verdict === undefined || VERDICTS.includes(verdict)) &&
       (source === undefined || source === "local" || source === "server") &&
       (unchecked === undefined || unchecked === "git" || unchecked === "url") &&
-      (ecosystem === undefined || ecosystem === "npm" || ecosystem === "pypi") &&
+      (ecosystem === undefined ||
+        ["npm", "pypi", "sh", "go", "cargo", "gem", "vsix"].includes(ecosystem)) &&
       (spec === undefined || (typeof spec === "string" && spec.length <= 512)) &&
       (hashes === undefined ||
         (Array.isArray(hashes) && hashes.length <= 64 && hashes.every((h) => INTEGRITY.test(h)))) &&
@@ -325,13 +340,14 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
 
 /** The Alpine CDN sends no CORS headers, so the guest in a browser gets its packages through here. */
 async function mirror(req: Request, path: string) {
-  if (!MIRROR.test(path)) return new Response("Not found.", { status: 404 });
+  const hit = MIRRORS.map(([re, host]) => [re.exec(path)?.[1], host]).find(([rest]) => rest);
+  if (!hit) return new Response("Not found.", { status: 404 });
   const headers = new Headers();
   const range = req.headers.get("range");
   if (range) headers.set("range", range);
-  const res = await fetch(`https://dl-cdn.alpinelinux.org${path.slice("/mirror".length)}`, {
+  const res = await fetch(`${hit[1]}${hit[0]}`, {
     headers,
-    cf: { cacheEverything: true, cacheTtl: 86400 },
+    cf: { cacheEverything: true, cacheTtl: 3600 },
   });
   const out = new Response(res.body, res);
   out.headers.set("access-control-allow-origin", "*");

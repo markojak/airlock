@@ -1,3 +1,4 @@
+import type { EcosystemName } from "./ecosystems/types.ts";
 import type { NetEvent } from "./network.ts";
 import type { Finding, Report, Verdict } from "./report.ts";
 
@@ -6,7 +7,7 @@ export interface SessionPackage {
   name: string;
   version: string;
   /** Default npm. */
-  ecosystem?: "npm" | "pypi";
+  ecosystem?: EcosystemName;
   /** A requirement with no exact version, which the scan resolves. */
   spec?: string;
   /** More hashes that the lockfile allows. */

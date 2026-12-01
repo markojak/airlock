@@ -62,7 +62,7 @@ test("checks packages that run at once or install globally", () => {
 test("plans Python commands", () => {
   const names = (tool: Parameters<typeof plan>[0], args: string[]) => {
     const p = plan(tool, args, root);
-    return p.kind === "python"
+    return p.kind === "packages"
       ? p.packages.map((x) => x.spec ?? `${x.name}==${x.version}`)
       : p.kind;
   };
@@ -76,4 +76,22 @@ test("plans Python commands", () => {
   assert.deepEqual(names("uvx", ["ruff", "check"]), ["ruff"]);
   assert.deepEqual(names("pipx", ["run", "black", "."]), ["black"]);
   assert.equal(names("pip", ["list"]), "pass");
+});
+
+test("plans Go, Rust, Ruby and editor commands", () => {
+  const specs = (tool: Parameters<typeof plan>[0], args: string[]) => {
+    const p = plan(tool, args, root);
+    return p.kind === "packages"
+      ? p.packages.map((x) => `${x.ecosystem}:${x.spec ?? x.name}`)
+      : p.kind;
+  };
+  assert.deepEqual(specs("go", ["install", "golang.org/x/tools/cmd/stringer@latest"]), [
+    "go:golang.org/x/tools/cmd/stringer@latest",
+  ]);
+  assert.deepEqual(specs("cargo", ["install", "ripgrep"]), ["cargo:ripgrep"]);
+  assert.deepEqual(specs("gem", ["install", "rails", "-v", "7.1.0"]), ["gem:rails@7.1.0"]);
+  assert.deepEqual(specs("code", ["--install-extension", "esbenp.prettier-vscode"]), [
+    "vsix:esbenp.prettier-vscode",
+  ]);
+  assert.equal(specs("code", ["."]), "pass");
 });

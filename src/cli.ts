@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { api, type SessionPackage, specOf } from "./core/api.ts";
+import type { EcosystemName } from "./core/ecosystems/types.ts";
 import { LOCAL_DIR } from "./core/guest.ts";
 import { formatReport, RULES_VERSION } from "./core/report.ts";
 import { makeKeys, signVerdict } from "./core/sign.ts";
@@ -25,7 +28,11 @@ Commands:
   run <tool> [args]    check and run one command (the shims use this)
   scan [options] <spec>...
                        scan packages here, with no browser. A spec is name@version,
-                       pypi:<requirement>, or the path of a .tgz, .tar.gz or .whl file
+                       pypi:<requirement>, go:<module>@<version>, cargo:<crate>@<version>,
+                       gem:<gem>@<version>, vsix:<publisher.name>, or the path of a
+                       .tgz, .tar.gz, .whl or .sh file
+  sh <url> [args]      check a shell install script, then run it if it is safe
+                       (in place of curl -fsSL <url> | sh)
   scanner [--once]     scan the packages that the server asks for, and sign the verdicts
                        (needs AIRLOCK_TOKEN and AIRLOCK_SIGNING_KEY)
   keygen               make a key pair for the trusted scanner
@@ -70,9 +77,10 @@ async function scanCommand(args: string[]) {
   if (!positionals.length) fail("give one or more packages to scan");
   const files: Record<string, Uint8Array> = {};
   const packages = positionals.map((arg) => {
-    const pypi = arg.startsWith("pypi:") || /\.(tar\.gz|zip|whl)$/.test(arg);
-    const spec = arg.replace(/^(pypi|npm):/, "");
-    const ecosystem = pypi ? ("pypi" as const) : ("npm" as const);
+    const prefix = /^(npm|pypi|go|cargo|gem|vsix|sh):/.exec(arg)?.[1] as EcosystemName | undefined;
+    const spec = arg.replace(/^\w+:/, "");
+    const ecosystem: EcosystemName =
+      prefix ?? (/\.(tar\.gz|zip|whl)$/.test(arg) ? "pypi" : /\.sh$/.test(arg) ? "sh" : "npm");
     if (!existsSync(spec)) return { spec, ecosystem };
     const guest = `${LOCAL_DIR}/${basename(spec)}`;
     files[guest] = readFileSync(spec);
@@ -87,6 +95,40 @@ async function scanCommand(args: string[]) {
   });
   console.log(values.json ? JSON.stringify(report, null, 2) : `\n${formatReport(report)}`);
   return report.verdict === "malicious" || report.verdict === "suspicious" ? 1 : 0;
+}
+
+/** Download an install script, scan it, and run it on this computer when the verdict lets it. */
+async function shellCommand([url = "", ...args]: string[]) {
+  if (!/^https:\/\//.test(url)) fail("sh needs an https URL");
+  const res = await fetch(url);
+  if (!res.ok) fail(`${url}: HTTP ${res.status}`);
+  const script = new Uint8Array(await res.arrayBuffer());
+  const guest = `${LOCAL_DIR}/install.sh`;
+  const report = await scanHere({
+    packages: [{ spec: guest, ecosystem: "sh" }],
+    files: { [guest]: script },
+    // The script can download from its own host.
+    allow: [new URL(url).hostname],
+    onStep: (step) => console.error(`> ${step}`),
+  });
+  console.error(`\n${formatReport(report)}\n`);
+  if (report.verdict === "malicious" || report.verdict === "suspicious") {
+    if (process.env.AIRLOCK_FORCE !== "1")
+      fail("Airlock did not run the script. To run it anyway, set AIRLOCK_FORCE=1.");
+  }
+  if (report.verdict === "review" && process.stdin.isTTY && !process.env.CI) {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    const answer = await rl.question("airlock: Read the findings. Run the script? [y/N] ");
+    rl.close();
+    if (!/^y(es)?$/i.test(answer.trim())) return 1;
+  }
+  const shell = new TextDecoder().decode(script.slice(0, 64)).includes("bash") ? "bash" : "sh";
+  return (
+    spawnSync(shell, ["-s", "--", ...args], {
+      input: script,
+      stdio: ["pipe", "inherit", "inherit"],
+    }).status ?? 1
+  );
 }
 
 async function scanner(args: string[]) {
@@ -141,6 +183,7 @@ try {
     process.exit(await run(tool as Tool, args));
   } else if (command === "scan") process.exit(await scanCommand(rest));
   else if (command === "scanner") process.exit(await scanner(rest));
+  else if (command === "sh") process.exit(await shellCommand(rest));
   else if (command === "keygen") {
     const { privateKey, publicKey } = await makeKeys();
     console.log(`AIRLOCK_SIGNING_KEY=${privateKey}\nAIRLOCK_PUBLIC_KEY=${publicKey}`);

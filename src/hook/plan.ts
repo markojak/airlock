@@ -1,11 +1,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { type LockedPackage, parsePythonLock, parseRequirements } from "./lockfiles.ts";
+import type { EcosystemName } from "../core/ecosystems/types.ts";
+import {
+  type LockedPackage,
+  parseCargoLock,
+  parseGemfileLock,
+  parseGoSum,
+  parsePythonLock,
+  parseRequirements,
+} from "./lockfiles.ts";
 import { MANAGERS, type ManagerName } from "./managers.ts";
 
 /** A program that the shims cover. */
-export type Tool = ManagerName | "npx" | "bunx" | PythonTool;
+export type Tool = ManagerName | "npx" | "bunx" | PythonTool | OtherTool;
 type PythonTool = "pip" | "pip3" | "uv" | "uvx" | "poetry" | "pipx";
+type OtherTool = "go" | "cargo" | "gem" | "bundle" | "code" | "cursor";
 export const TOOLS: Tool[] = [
   "npm",
   "pnpm",
@@ -19,6 +28,12 @@ export const TOOLS: Tool[] = [
   "uvx",
   "poetry",
   "pipx",
+  "go",
+  "cargo",
+  "gem",
+  "bundle",
+  "code",
+  "cursor",
 ];
 
 export type Plan =
@@ -28,8 +43,8 @@ export type Plan =
   | { kind: "project"; root: string; base: string; lockfile?: string; resolve?: string[] }
   /** A global install, or a package that runs at once: resolve the specs in a temporary project. */
   | { kind: "specs"; specs: string[] }
-  /** Python packages: from a lockfile, or requirements that the scan resolves. */
-  | { kind: "python"; packages: LockedPackage[] };
+  /** Packages from a lockfile, or requirements that the scan resolves (all ecosystems but npm). */
+  | { kind: "packages"; packages: LockedPackage[] };
 
 /** Options that take a value in the next argument. */
 const VALUE_FLAGS = new Set([
@@ -60,6 +75,8 @@ const VALUE_FLAGS = new Set([
   "-i",
   "--python",
   "--with",
+  "--install-extension",
+  "-v",
 ]);
 
 /** The arguments that are not options or option values. Everything after `--` is positional. */
@@ -100,31 +117,76 @@ export function findUp(dir: string, names: string[]): string | undefined {
   }
 }
 
-const requirement = (spec: string): LockedPackage => ({
-  ecosystem: "pypi",
+const requirement = (spec: string, ecosystem: EcosystemName = "pypi"): LockedPackage => ({
+  ecosystem,
   name: spec,
   version: "",
   integrity: "",
   spec,
 });
 
+const packagesPlan = (packages: LockedPackage[]): Plan =>
+  packages.length ? { kind: "packages", packages } : { kind: "pass" };
+
+const fromLock = (cwd: string, name: string, parse: (text: string) => LockedPackage[]) => {
+  const file = findUp(cwd, [name]);
+  return file ? parse(readFileSync(file, "utf8")) : [];
+};
+
+/** What Airlock must check before a Go, Rust, Ruby or editor command runs. */
+function otherPlan(tool: OtherTool, args: string[], cwd: string): Plan {
+  const words = positionals(args);
+  const [sub = "", ...rest] = words;
+  if (tool === "code" || tool === "cursor") {
+    return packagesPlan(values(args, ["--install-extension"]).map((id) => requirement(id, "vsix")));
+  }
+  if (tool === "go") {
+    const named = rest.filter(
+      (w) => w.includes("@") || (/\./.test(w.split("/")[0] ?? "") && !w.startsWith(".")),
+    );
+    if ((sub === "get" || sub === "install" || sub === "run") && named.length) {
+      return packagesPlan(named.map((w) => requirement(w, "go")));
+    }
+    const builds = ["build", "run", "test", "install", "get", "generate"].includes(sub);
+    return builds || (sub === "mod" && rest[0] === "download")
+      ? packagesPlan(fromLock(cwd, "go.sum", parseGoSum))
+      : { kind: "pass" };
+  }
+  if (tool === "cargo") {
+    if (sub === "install")
+      return packagesPlan(rest.slice(0, 1).map((w) => requirement(w, "cargo")));
+    const added = sub === "add" ? rest.map((w) => requirement(w, "cargo")) : [];
+    return ["build", "run", "test", "check", "fetch", "add", "bench"].includes(sub)
+      ? packagesPlan([...fromLock(cwd, "Cargo.lock", parseCargoLock), ...added])
+      : { kind: "pass" };
+  }
+  if (tool === "gem") {
+    if (sub !== "install") return { kind: "pass" };
+    const version = values(args, ["-v", "--version"])[0];
+    return packagesPlan(rest.map((w) => requirement(version ? `${w}@${version}` : w, "gem")));
+  }
+  if (sub === "add") return packagesPlan(rest.slice(0, 1).map((w) => requirement(w, "gem")));
+  return sub === "install" || sub === "update" || sub === ""
+    ? packagesPlan(fromLock(cwd, "Gemfile.lock", parseGemfileLock))
+    : { kind: "pass" };
+}
+
 /** What Airlock must check before a Python command runs. */
 function pythonPlan(tool: PythonTool, args: string[], cwd: string): Plan {
   const words = positionals(args);
   const [sub = "", second = "", ...rest] = words;
-  const python = (packages: LockedPackage[]): Plan =>
-    packages.length ? { kind: "python", packages } : { kind: "pass" };
+  const python = packagesPlan;
   const lock = (name: string) => {
     const file = findUp(cwd, [name]);
     return python(file ? parsePythonLock(readFileSync(file, "utf8")) : []);
   };
   const files = values(args, ["-r", "--requirement"]).map((f) => resolve(cwd, f));
   const fromFiles = files.flatMap((f) => parseRequirements(readFileSync(f, "utf8")));
-  const pip = (specs: string[]) => python([...fromFiles, ...specs.map(requirement)]);
+  const pip = (specs: string[]) => python([...fromFiles, ...specs.map((w) => requirement(w))]);
 
   if (tool === "pip" || tool === "pip3")
     return sub === "install" ? pip(words.slice(1)) : { kind: "pass" };
-  if (tool === "uvx") return python(words.slice(0, 1).map(requirement));
+  if (tool === "uvx") return python(words.slice(0, 1).map((w) => requirement(w)));
   if (tool === "pipx")
     return sub === "install"
       ? pip(words.slice(1))
@@ -147,10 +209,12 @@ function pythonPlan(tool: PythonTool, args: string[], cwd: string): Plan {
 }
 
 const PYTHON_TOOLS = new Set<Tool>(["pip", "pip3", "uv", "uvx", "poetry", "pipx"]);
+const OTHER_TOOLS = new Set<Tool>(["go", "cargo", "gem", "bundle", "code", "cursor"]);
 
 /** What Airlock must check before the command runs. */
 export function plan(tool: Tool, args: string[], cwd: string): Plan {
   if (PYTHON_TOOLS.has(tool)) return pythonPlan(tool as PythonTool, args, cwd);
+  if (OTHER_TOOLS.has(tool)) return otherPlan(tool as OtherTool, args, cwd);
   const words = positionals(args);
   const [sub = "", ...rest] = words;
   const packages = values(args, ["--package", "-p"]);

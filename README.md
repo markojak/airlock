@@ -146,16 +146,37 @@ To remove the shims, run `node src/cli.ts uninstall`.
 
 ## Supported package managers
 
-| Tool | Commands that Airlock checks                                                                         | Lockfile                                   |
-| ---- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| npm  | `install`, `ci`, `update` and their aliases, `exec`, `create`, `init <package>`, and global installs | `package-lock.json`, `npm-shrinkwrap.json` |
-| npx  | each command                                                                                         | –                                          |
-| pnpm | `install`, `add`, `update` and their aliases, `dlx`, `create`, and global installs                   | `pnpm-lock.yaml` (versions 5, 6 and 9)     |
-| bun  | `install`, `add`, `update` and their aliases, `x`, `create`, and global installs                     | `bun.lock`                                 |
-| bunx | each command                                                                                         | –                                          |
-| yarn | `install`, `add`, `up`, `upgrade`, `dlx`, `create`, `global add`                                     | `yarn.lock` (yarn 1, and yarn 2 and later) |
+| Tool         | Commands that Airlock checks                                                                         | Lockfile                                   |
+| ------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| npm          | `install`, `ci`, `update` and their aliases, `exec`, `create`, `init <package>`, and global installs | `package-lock.json`, `npm-shrinkwrap.json` |
+| npx          | each command                                                                                         | –                                          |
+| pnpm         | `install`, `add`, `update` and their aliases, `dlx`, `create`, and global installs                   | `pnpm-lock.yaml` (versions 5, 6 and 9)     |
+| bun          | `install`, `add`, `update` and their aliases, `x`, `create`, and global installs                     | `bun.lock`                                 |
+| bunx         | each command                                                                                         | –                                          |
+| yarn         | `install`, `add`, `up`, `upgrade`, `dlx`, `create`, `global add`                                     | `yarn.lock` (yarn 1, and yarn 2 and later) |
+| pip, pip3    | `install` (packages and `-r` files)                                                                  | `requirements.txt` with hashes             |
+| uv, uvx      | `sync`, `run`, `add`, `pip install`, `pip sync`, `tool install`, `tool run`, and each `uvx` command  | `uv.lock`                                  |
+| poetry       | `install`, `sync`, `add`                                                                             | `poetry.lock`                              |
+| pipx         | `install`, `run`                                                                                     | –                                          |
+| go           | `get`, `install`, `run` with a module, and builds and tests with `go.sum`                            | `go.sum`                                   |
+| cargo        | `install`, `add`, and builds, runs, tests and checks with `Cargo.lock`                               | `Cargo.lock`                               |
+| gem, bundle  | `gem install`, `bundle install`, `bundle update`, `bundle add`                                       | `Gemfile.lock`                             |
+| code, cursor | `--install-extension` (from Open VSX)                                                                | –                                          |
 
 Airlock also checks local tarballs, for example `npm install ./my-package-1.0.0.tgz`.
+
+To check a shell install script before it runs, use `airlock sh <URL>` in place of `curl -fsSL <URL> | sh`.
+
+What the scan runs for each ecosystem:
+
+- npm: the install scripts, an import, and the programs with `--version`.
+- Python: the build of a source package, an import (`.pth` files run when Python starts), and the console scripts with `--version`.
+  A requirement with no exact version is resolved in the scan, because the resolver can build source packages.
+- Go: a small program that imports the package, thus its `init()` functions run. A main package runs with `--version`.
+- Rust: `cargo build`, thus build scripts (`build.rs`) and procedural macros run.
+- Ruby: `gem install`, thus native extension scripts (`extconf.rb`) run, and a `require`.
+- Editor extensions: the `activate()` function, with a fake `vscode` module.
+- Shell scripts: the script.
 
 Airlock lets all other commands, for example `npm run build`, go to the tool with no check.
 

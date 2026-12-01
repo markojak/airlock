@@ -29,6 +29,9 @@ The versions obey [Semantic Versioning](https://semver.org/).
 - Signed verdicts, prefix lookups, a key for each check, and daily cleanup and rescans on the server.
 - A question in the terminal before an install with a "review" verdict.
 
+- Python (pip, uv, uvx, poetry, pipx), Go, Rust (cargo), Ruby (gem, bundle) and editor extensions (code, cursor).
+- `airlock sh <URL>`, which checks a shell install script before it runs.
+
 ### Fixed
 
 - A request could make the trusted scanner save a "malicious" verdict for a real package.

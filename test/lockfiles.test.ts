@@ -205,3 +205,36 @@ files = [
     { ecosystem: "pypi", name: "typing-extensions", version: "4.12.2", integrity: "", hashes: [H] },
   ]);
 });
+
+test("reads go.sum, Cargo.lock and Gemfile.lock", async () => {
+  const { parseCargoLock, parseGemfileLock, parseGoSum } = await import("../src/hook/lockfiles.ts");
+  const H = "a".repeat(64);
+  assert.deepEqual(
+    parseGoSum(
+      "github.com/x/y v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\ngithub.com/x/y v1.0.0/go.mod h1:BBB=\n",
+    ),
+    [
+      {
+        ecosystem: "go",
+        name: "github.com/x/y",
+        version: "v1.0.0",
+        integrity: "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      },
+    ],
+  );
+  assert.deepEqual(
+    parseCargoLock(
+      `[[package]]\nname = "app"\nversion = "0.1.0"\n\n[[package]]\nname = "itoa"\nversion = "1.0.11"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "${H}"\n`,
+    ),
+    [{ ecosystem: "cargo", name: "itoa", version: "1.0.11", integrity: `sha256:${H}` }],
+  );
+  assert.deepEqual(
+    parseGemfileLock(
+      `GEM\n  remote: https://rubygems.org/\n  specs:\n    rake (13.2.1)\n    nokogiri (1.16.0-arm64-darwin)\n\nCHECKSUMS\n  rake (13.2.1) sha256=${H}\n`,
+    ),
+    [
+      { ecosystem: "gem", name: "rake", version: "13.2.1", integrity: `sha256:${H}` },
+      { ecosystem: "gem", name: "nokogiri", version: "1.16.0", integrity: "" },
+    ],
+  );
+});

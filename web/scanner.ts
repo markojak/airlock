@@ -33,7 +33,7 @@ export async function scanInTab(packages: SessionPackage[], onStep: (step: strin
   const relay = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/relay`;
   return scan({
     packages: packages.map(scanPackage),
-    boot: async (net) => createKernel({ distro: await distro(), net, memoryMiB: 1024 }),
+    boot: async (net, memoryMiB) => createKernel({ distro: await distro(), net, memoryMiB }),
     // The registry answers fetch() from any page. The download hosts go through the relay of the server.
     upstream: fetchRoutes(wispBackend(relay), guestRoutes(`${location.origin}/mirror`)),
     onStep,
