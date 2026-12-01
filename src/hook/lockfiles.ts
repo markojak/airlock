@@ -8,6 +8,12 @@ export interface LockedPackage {
   file?: string;
   /** Set when Airlock cannot scan the package: it comes from Git or from a URL that is not the registry. */
   unchecked?: "git" | "url";
+  /** Default npm. */
+  ecosystem?: "npm" | "pypi";
+  /** PyPI: all hashes that the lockfile allows, as `sha256:<hex>`. */
+  hashes?: string[];
+  /** A requirement with no exact version. The scan resolves it. */
+  spec?: string;
 }
 
 const REGISTRIES = /^https:\/\/registry\.(npmjs\.org|yarnpkg\.com)\//;
@@ -141,4 +147,56 @@ export function parseYarnLock(text: string): LockedPackage[] {
       return [{ name: key[1] ?? "", version: version[1] ?? "", integrity, ...source }];
     }),
   );
+}
+
+const pypiName = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
+
+/** requirements.txt: exact versions with their hashes. Other lines become requirements to resolve. */
+export function parseRequirements(text: string): LockedPackage[] {
+  const out: LockedPackage[] = [];
+  for (const line of text.replace(/\\\n/g, " ").split("\n")) {
+    const clean = line.replace(/(^|\s)#.*$/, "").trim();
+    if (!clean || clean.startsWith("-")) continue;
+    const req = clean.split(/\s+--/)[0]?.trim() ?? "";
+    const hashes = [...clean.matchAll(/--hash[= ](sha256:[0-9a-f]{64})/g)].map((m) => m[1] ?? "");
+    const exact = /^([A-Za-z0-9._-]+)(?:\[[^\]]*\])?==([^\s;]+)/.exec(req);
+    if (exact)
+      out.push({
+        ecosystem: "pypi",
+        name: pypiName(exact[1] ?? ""),
+        version: exact[2] ?? "",
+        integrity: "",
+        hashes,
+      });
+    else if (/^[A-Za-z0-9]/.test(req))
+      out.push({ ecosystem: "pypi", name: req, version: "", integrity: "", spec: req });
+  }
+  return out;
+}
+
+/** uv.lock or poetry.lock: each [[package]] with its name, version and file hashes. */
+export function parsePythonLock(text: string): LockedPackage[] {
+  return text
+    .split(/^\[\[package\]\]$/m)
+    .slice(1)
+    .flatMap((block): LockedPackage[] => {
+      const name = /^name = "([^"]+)"/m.exec(block)?.[1];
+      const version = /^version = "([^"]+)"/m.exec(block)?.[1];
+      if (!name || !version || /^source = \{ (editable|virtual|directory|path) =/m.test(block))
+        return [];
+      const hashes = [
+        ...new Set([...block.matchAll(/hash = "(sha256:[0-9a-f]{64})"/g)].map((m) => m[1] ?? "")),
+      ];
+      const git = /^source = \{ git =|^type = "git"/m.test(block);
+      return [
+        {
+          ecosystem: "pypi",
+          name: pypiName(name),
+          version,
+          integrity: "",
+          hashes,
+          ...(git && { unchecked: "git" as const }),
+        },
+      ];
+    });
 }

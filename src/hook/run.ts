@@ -115,7 +115,12 @@ export async function run(tool: Tool, args: string[]): Promise<number> {
 
   let locked: LockedPackage[];
   let restore = () => {};
-  if (p.kind === "specs") {
+  if (p.kind === "python") {
+    log(
+      `Checking ${p.packages.length} Python package${p.packages.length === 1 ? "" : "s"} before ${tool} runs.`,
+    );
+    locked = p.packages;
+  } else if (p.kind === "specs") {
     if (!p.specs.length) return runReal(tool, args);
     log(`Checking ${p.specs.join(" ")} before ${tool} runs.`);
     locked = resolveSpecs(tool, p.specs);

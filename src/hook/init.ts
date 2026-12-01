@@ -54,7 +54,7 @@ export function init(cli: string) {
   if (!rc) return `Add this line to the start file of your shell:\n  ${LINE}`;
   const text = existsSync(rc) ? readFileSync(rc, "utf8") : "";
   if (!text.includes(MARK)) writeFileSync(rc, `${text.trimEnd()}\n${LINE}\n`);
-  return `Airlock now checks npm, pnpm, yarn, bun, npx and bunx. Open a new terminal, or run:\n  source ${rc}`;
+  return `Airlock now checks npm, pnpm, yarn, bun, npx, bunx, pip, uv, uvx, poetry and pipx. Open a new terminal, or run:\n  source ${rc}`;
 }
 
 /** Remove the shims and the PATH line. */

@@ -24,8 +24,8 @@ Commands:
   uninstall            stop the checks
   run <tool> [args]    check and run one command (the shims use this)
   scan [options] <spec>...
-                       scan packages here, with no browser. A spec is name@version
-                       or the path of a .tgz file
+                       scan packages here, with no browser. A spec is name@version,
+                       pypi:<requirement>, or the path of a .tgz, .tar.gz or .whl file
   scanner [--once]     scan the packages that the server asks for, and sign the verdicts
                        (needs AIRLOCK_TOKEN and AIRLOCK_SIGNING_KEY)
   keygen               make a key pair for the trusted scanner
@@ -69,11 +69,14 @@ async function scanCommand(args: string[]) {
   if (!Number.isInteger(days) || days < 0) fail("--days needs a whole number of 0 or more");
   if (!positionals.length) fail("give one or more packages to scan");
   const files: Record<string, Uint8Array> = {};
-  const packages = positionals.map((spec) => {
-    if (!existsSync(spec)) return { spec };
+  const packages = positionals.map((arg) => {
+    const pypi = arg.startsWith("pypi:") || /\.(tar\.gz|zip|whl)$/.test(arg);
+    const spec = arg.replace(/^(pypi|npm):/, "");
+    const ecosystem = pypi ? ("pypi" as const) : ("npm" as const);
+    if (!existsSync(spec)) return { spec, ecosystem };
     const guest = `${LOCAL_DIR}/${basename(spec)}`;
     files[guest] = readFileSync(spec);
-    return { spec: guest };
+    return { spec: guest, ecosystem };
   });
   const report = await scanHere({
     packages,

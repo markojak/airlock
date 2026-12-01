@@ -10,6 +10,7 @@ import {
   PREFIX_LENGTH,
   type Session,
   type SessionPackage,
+  scanPackage,
   specOf,
 } from "../core/api.ts";
 import { LOCAL_DIR } from "../core/guest.ts";
@@ -117,9 +118,9 @@ export async function check(locked: LockedPackage[]): Promise<Checked> {
   const cache = readCache();
   const nested = process.env.AIRLOCK_NESTED === "1";
   const open = process.env.CI || nested ? "never" : (process.env.AIRLOCK_OPEN ?? "always");
-  const packages: (SessionPackage & { file?: string })[] = locked.map(
-    ({ name, version, integrity, file, unchecked }) => {
-      const hit = cache[integrity];
+  const packages: (SessionPackage & { file?: string; scanned?: string })[] = locked.map(
+    ({ name, version, integrity, file, unchecked, ecosystem, hashes, spec }) => {
+      const hit = [integrity, ...(hashes ?? [])].map((h) => cache[h]).find(Boolean);
       const known =
         hit && (hit.rules ?? 0) >= RULES_VERSION
           ? {
@@ -132,20 +133,30 @@ export async function check(locked: LockedPackage[]): Promise<Checked> {
         name,
         version,
         integrity,
+        ...(ecosystem && ecosystem !== "npm" && { ecosystem }),
+        ...(hashes?.length && { hashes }),
+        ...(spec && { spec }),
         ...(file && { file }),
         ...(unchecked && { unchecked }),
         ...known,
       };
     },
   );
-  const registry = packages.filter((p) => !p.file && !p.unchecked && p.integrity);
+  const registry = packages.filter(
+    (p) => !p.file && !p.unchecked && (p.integrity || p.hashes || p.spec),
+  );
+  const reports: Report[] = [];
 
   let online = true;
   if (process.env.AIRLOCK_TRUST_SERVER !== "0") {
     try {
-      const known = await serverVerdicts(registry.map((p) => p.integrity ?? ""));
+      const known = await serverVerdicts(
+        registry.flatMap((p) => [p.integrity ?? "", ...(p.hashes ?? [])]).filter(Boolean),
+      );
       for (const p of registry) {
-        const verdict = known.get(p.integrity ?? "");
+        const verdict = [p.integrity ?? "", ...(p.hashes ?? [])]
+          .map((h) => known.get(h))
+          .find(Boolean);
         if (verdict) Object.assign(p, { verdict, source: "server" });
       }
     } catch (error) {
@@ -156,12 +167,15 @@ export async function check(locked: LockedPackage[]): Promise<Checked> {
     }
   }
 
-  const apply = (report: Report, list: SessionPackage[]) => {
+  const norm = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
+  const apply = (report: Report, list: (SessionPackage & { scanned?: string })[]) => {
+    reports.push(report);
     for (const r of report.packages) {
       const p = list.find(
-        (u) => u.name === r.name && (u.version === r.version || u.version === "local"),
+        (u) => norm(u.name) === norm(r.name) && (u.version === r.version || u.version === "local"),
       );
       if (!p) continue;
+      p.scanned = r.integrity;
       const findings = r.findings.filter((f) => f.severity !== "info");
       const details = findings.length ? { findings, network: r.network } : undefined;
       Object.assign(p, { verdict: r.verdict, source: "local", ...(details && { details }) });
@@ -205,16 +219,19 @@ export async function check(locked: LockedPackage[]): Promise<Checked> {
     if (!report) {
       log("The scan runs on this computer.");
       report = await scanHere({
-        packages: unknown.map((p) => ({ spec: specOf(p), integrity: p.integrity })),
+        packages: unknown.map(scanPackage),
         onStep: (s) => log(`  ${s}`),
       });
     }
     apply(report, unknown);
+    // A requirement that the scan resolved has no row of its own. It gets the verdict of the whole scan.
+    for (const p of unknown) if (!p.verdict) p.verdict = report.verdict;
   }
 
   for (const p of packages) {
-    if (p.verdict && p.integrity) {
-      cache[p.integrity] = {
+    const key = p.integrity || p.scanned;
+    if (p.verdict && key) {
+      cache[key] = {
         name: p.name,
         version: p.version,
         verdict: p.verdict,
@@ -230,6 +247,9 @@ export async function check(locked: LockedPackage[]): Promise<Checked> {
   for (const p of packages.filter((p) => p.verdict && p.verdict !== "clean")) {
     log(`${p.verdict?.toUpperCase()}  ${specOf(p)}`);
   }
-  const verdicts = packages.map((p) => p.verdict ?? "review");
+  const verdicts = [
+    ...packages.map((p) => p.verdict ?? "review"),
+    ...reports.map((r) => r.verdict),
+  ];
   return { verdict: worst(verdicts), url };
 }

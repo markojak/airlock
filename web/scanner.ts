@@ -1,6 +1,7 @@
 import { type BlockDevice, checkSupport, createKernel, fetchRoutes, wispBackend } from "unkernel";
-import { type SessionPackage, specOf } from "../src/core/api.ts";
-import { ALPINE_CDN, REGISTRY, scan } from "../src/core/scan.ts";
+import { type SessionPackage, scanPackage } from "../src/core/api.ts";
+import { guestRoutes } from "../src/core/routes.ts";
+import { scan } from "../src/core/scan.ts";
 
 /** The distro image in memory. A disk over HTTP needs Range requests, and not all servers give them. */
 async function distro(): Promise<BlockDevice> {
@@ -31,13 +32,10 @@ export async function scanInTab(packages: SessionPackage[], onStep: (step: strin
   }
   const relay = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/relay`;
   return scan({
-    packages: packages.map((p) => ({ spec: specOf(p), integrity: p.integrity })),
+    packages: packages.map(scanPackage),
     boot: async (net) => createKernel({ distro: await distro(), net, memoryMiB: 1024 }),
     // The registry answers fetch() from any page. The download hosts go through the relay of the server.
-    upstream: fetchRoutes(wispBackend(relay), {
-      [REGISTRY]: `https://${REGISTRY}`,
-      [ALPINE_CDN]: `${location.origin}/mirror`,
-    }),
+    upstream: fetchRoutes(wispBackend(relay), guestRoutes(`${location.origin}/mirror`)),
     onStep,
   });
 }

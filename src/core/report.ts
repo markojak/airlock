@@ -15,6 +15,7 @@ export interface Finding {
 
 export interface PackageReport {
   spec: string;
+  ecosystem?: "npm" | "pypi";
   name: string;
   version: string;
   /** The hash of the file that the scan got. */
@@ -37,7 +38,7 @@ export interface Report {
   days: number;
   startedAt: string;
   seconds: number;
-  /** The end of the npm output from the download. */
+  /** Not used. Kept for old reports. */
   output: string;
 }
 
@@ -220,7 +221,7 @@ export function phaseName(phase: string, days: number) {
   if (phase === "download") return "during download";
   if (phase === "install") return "in an install script";
   if (phase === "load") return "on import";
-  if (phase === "bin") return "when its program ran";
+  if (phase.startsWith("bin")) return "when its program ran";
   return `on import, ${days} days later, as in CI`;
 }
 

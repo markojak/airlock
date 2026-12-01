@@ -166,3 +166,42 @@ packages:
 `;
   assert.deepEqual(parsePnpmLock(lock), expected);
 });
+
+test("reads Python requirements, uv.lock and poetry.lock", async () => {
+  const { parsePythonLock, parseRequirements } = await import("../src/hook/lockfiles.ts");
+  const H = `sha256:${"a".repeat(64)}`;
+  assert.deepEqual(
+    parseRequirements(`# comment\nRequests==2.32.3 \\\n    --hash=${H}\nidna>=3\n-e .\n`),
+    [
+      { ecosystem: "pypi", name: "requests", version: "2.32.3", integrity: "", hashes: [H] },
+      { ecosystem: "pypi", name: "idna>=3", version: "", integrity: "", spec: "idna>=3" },
+    ],
+  );
+  const uv = `version = 1
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { editable = "." }
+
+[[package]]
+name = "six"
+version = "1.17.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://x/six.tar.gz", hash = "${H}" }
+wheels = [{ url = "https://x/six.whl", hash = "${H}" }]
+`;
+  assert.deepEqual(parsePythonLock(uv), [
+    { ecosystem: "pypi", name: "six", version: "1.17.0", integrity: "", hashes: [H] },
+  ]);
+  const poetry = `[[package]]
+name = "Typing_Extensions"
+version = "4.12.2"
+files = [
+    {file = "t.whl", hash = "${H}"},
+]
+`;
+  assert.deepEqual(parsePythonLock(poetry), [
+    { ecosystem: "pypi", name: "typing-extensions", version: "4.12.2", integrity: "", hashes: [H] },
+  ]);
+});

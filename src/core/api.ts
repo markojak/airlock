@@ -5,6 +5,12 @@ import type { Finding, Report, Verdict } from "./report.ts";
 export interface SessionPackage {
   name: string;
   version: string;
+  /** Default npm. */
+  ecosystem?: "npm" | "pypi";
+  /** A requirement with no exact version, which the scan resolves. */
+  spec?: string;
+  /** More hashes that the lockfile allows. */
+  hashes?: string[];
   integrity?: string;
   verdict?: Verdict;
   /** Where the verdict came from: the cache or a scan on the computer of the user, or the server. */
@@ -50,8 +56,16 @@ export interface Known {
 /** The characters of a hash that a lookup sends. The server gives all verdicts that start with them. */
 export const PREFIX_LENGTH = 13;
 
-/** The spec that a scan installs for a package. */
+/** The name of a package in the report: `name@version`. */
 export const specOf = (p: { name: string; version: string }) => `${p.name}@${p.version}`;
+
+/** What a scan needs for a package of a check. */
+export const scanPackage = (p: SessionPackage) => ({
+  ecosystem: p.ecosystem ?? "npm",
+  spec: p.spec ?? (p.ecosystem === "pypi" ? `${p.name}==${p.version}` : specOf(p)),
+  integrity: p.integrity,
+  hashes: p.hashes,
+});
 
 /** Call the Airlock server. With `body`, it is a POST of JSON. */
 export async function api<T>(

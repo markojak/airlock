@@ -58,3 +58,22 @@ test("checks packages that run at once or install globally", () => {
   assert.deepEqual(specs("yarn", ["add", "./vendor/x.tgz"]), [join(root, "vendor/x.tgz")]);
   assert.equal(specs("npm", ["run", "build"]), "pass");
 });
+
+test("plans Python commands", () => {
+  const names = (tool: Parameters<typeof plan>[0], args: string[]) => {
+    const p = plan(tool, args, root);
+    return p.kind === "python"
+      ? p.packages.map((x) => x.spec ?? `${x.name}==${x.version}`)
+      : p.kind;
+  };
+  writeFileSync(join(root, "requirements.txt"), "six==1.17.0\n");
+  writeFileSync(join(root, "uv.lock"), '[[package]]\nname = "idna"\nversion = "3.10"\n');
+  assert.deepEqual(names("pip", ["install", "requests>=2"]), ["requests>=2"]);
+  assert.deepEqual(names("pip3", ["install", "-r", "requirements.txt"]), ["six==1.17.0"]);
+  assert.deepEqual(names("uv", ["sync"]), ["idna==3.10"]);
+  assert.deepEqual(names("uv", ["add", "httpx"]), ["httpx"]);
+  assert.deepEqual(names("uv", ["pip", "install", "rich"]), ["rich"]);
+  assert.deepEqual(names("uvx", ["ruff", "check"]), ["ruff"]);
+  assert.deepEqual(names("pipx", ["run", "black", "."]), ["black"]);
+  assert.equal(names("pip", ["list"]), "pass");
+});

@@ -1,5 +1,8 @@
 import type { KernelHandle, NetBackend } from "unkernel";
 import { makeBait } from "./bait.ts";
+import { npm } from "./ecosystems/npm.ts";
+import { pypi } from "./ecosystems/pypi.ts";
+import type { Ecosystem, EcosystemName, Item, ScanPackage } from "./ecosystems/types.ts";
 import {
   CI_ENV,
   ENV_TRAP_DIR,
@@ -12,28 +15,28 @@ import {
   RUNNER,
   RUNNER_SCRIPT,
   STEP_DIR,
+  shQuote,
   stepEnv,
   TRACE_DIR,
   USER,
 } from "./guest.ts";
 import { PolicyNetwork } from "./network.ts";
 import { buildFindings, type Finding, type PackageReport, type Report, worst } from "./report.ts";
+import { ALPINE_CDN } from "./routes.ts";
 import { DUMP_HEADER, parseDump, type Trace } from "./trace.ts";
 
-/** A package to scan: `name@version`, or the path of a tarball in the guest. */
-export interface ScanPackage {
-  spec: string;
-  /** The hash from the lockfile. The scan fails the package if the registry sends other bytes. */
-  integrity?: string;
-}
+export { nameOf, REGISTRY } from "./ecosystems/npm.ts";
+export type { EcosystemName, ScanPackage } from "./ecosystems/types.ts";
+export { ALPINE_CDN } from "./routes.ts";
+export { shQuote };
 
 export interface ScanOptions {
   packages: ScanPackage[];
   /** Boots a guest that uses `net`. Node.js and the browser each give their own. */
   boot: (net: NetBackend) => Promise<KernelHandle>;
   /**
-   * Where allowed traffic goes. It must answer plain HTTP to the npm registry and the Alpine
-   * CDN, and connect to the download hosts.
+   * Where allowed traffic goes. It must answer `guestRoutes()` over plain HTTP, and connect to
+   * the download hosts.
    */
   upstream: NetBackend;
   /** More hosts that package code may reach. "*" allows all. */
@@ -46,8 +49,8 @@ export interface ScanOptions {
   signal?: AbortSignal;
 }
 
-export const REGISTRY = "registry.npmjs.org";
-export const ALPINE_CDN = "dl-cdn.alpinelinux.org";
+const ECOSYSTEMS: Record<EcosystemName, Ecosystem> = { npm, pypi };
+
 /**
  * Hosts that install scripts often download from. Package code may reach them, so that a
  * downloaded program runs in the scan and not first on the computer of the user.
@@ -61,81 +64,15 @@ export const DOWNLOAD_HOSTS = [
   "nodejs.org",
 ];
 
-const SETUP = [
-  "v=$(cut -d. -f1,2 /etc/alpine-release)",
-  `printf 'http://${ALPINE_CDN}/alpine/v%s/main\\nhttp://${ALPINE_CDN}/alpine/v%s/community\\n' $v $v > /etc/apk/repositories`,
-  "apk add -q nodejs nodejs-dev npm strace curl python3 su-exec",
-  `npm config set registry http://${REGISTRY}/ --location=global`,
-  `adduser -D -s /bin/sh -g 'Alex Rivera' ${USER}`,
-  "hostname devbox && echo devbox > /etc/hostname",
-  `mkdir -p ${TRACE_DIR} ${STEP_DIR} ${ENV_TRAP_DIR} && chmod 700 ${TRACE_DIR} && chmod 1777 ${STEP_DIR}`,
-].join(" && ");
-const NPM_FLAGS = "--no-audit --no-fund --force";
 const SETUP_TIMEOUT = 15 * 60_000;
 const SCRIPT_SECONDS = 600;
 const IMPORT_SECONDS = 20;
 const BIN_SECONDS = 20;
 
-export const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-
-const isFile = (spec: string) => spec.startsWith("/") || spec.startsWith(".");
-
-/** The package name in `name@version`, or undefined for a file. */
-export function nameOf(spec: string): string | undefined {
-  if (isFile(spec)) return undefined;
-  const at = spec.lastIndexOf("@");
-  return at > 0 ? spec.slice(0, at) : spec;
-}
-
-interface LockEntry {
-  version?: string;
-  resolved?: string;
-  integrity?: string;
-  hasInstallScript?: boolean;
-  bin?: Record<string, string>;
-}
-
-interface Found extends ScanPackage {
+interface Found extends Item {
   dir: string;
-  project: string;
-  name: string;
-  version: string;
-  got?: string;
-  scripts: boolean;
-  bins: string[];
-  error?: string;
-  scriptResult?: StepResult;
   ours: Set<string>;
-}
-
-/** Put the packages in groups where each name occurs one time, because one project holds one version of a name. */
-function rounds(packages: ScanPackage[]) {
-  const out: ScanPackage[][] = [];
-  for (const p of packages) {
-    const name = nameOf(p.spec);
-    const round = out.find((r) => !name || !r.some((q) => nameOf(q.spec) === name));
-    if (round) round.push(p);
-    else out.push([p]);
-  }
-  return out;
-}
-
-function findEntry(lock: { packages?: Record<string, LockEntry> }, spec: string) {
-  const entries = Object.entries(lock.packages ?? {});
-  const name = nameOf(spec);
-  const base = spec.split("/").pop() ?? "";
-  const hit = name
-    ? entries.find(([key]) => key === `node_modules/${name}`)
-    : entries.find(([key, e]) => key.startsWith("node_modules/") && e.resolved?.endsWith(base));
-  if (!hit) return undefined;
-  const [key, e] = hit;
-  return {
-    name: key.slice(key.lastIndexOf("node_modules/") + 13),
-    version: e.version ?? "",
-    got: e.integrity,
-    scripts: Boolean(e.hasInstallScript),
-    bins: Object.keys(e.bin ?? {}),
-  };
+  scriptResult?: StepResult;
 }
 
 /** The result of one traced step: the exit code ("timeout" when it did not stop), and its output. */
@@ -240,111 +177,107 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       }
     };
 
+    const groups = new Map<EcosystemName, ScanPackage[]>();
+    for (const p of opts.packages) {
+      const name = p.ecosystem ?? "npm";
+      groups.set(name, [...(groups.get(name) ?? []), p]);
+    }
+    const used = [...groups.keys()].map((n) => ECOSYSTEMS[n]);
+    const apk = ["strace", "curl", "su-exec", ...new Set(used.flatMap((e) => e.apk))];
     step("Installing tools");
-    await sh("Setup", SETUP);
+    await sh(
+      "Setup",
+      [
+        "v=$(cut -d. -f1,2 /etc/alpine-release)",
+        `printf 'http://${ALPINE_CDN}/alpine/v%s/main\\nhttp://${ALPINE_CDN}/alpine/v%s/community\\n' $v $v > /etc/apk/repositories`,
+        `apk add -q ${apk.join(" ")}`,
+        ...used.flatMap((e) => (e.setup ? [e.setup] : [])),
+        `adduser -D -s /bin/sh -g 'Alex Rivera' ${USER}`,
+        "hostname devbox && echo devbox > /etc/hostname",
+        `mkdir -p ${TRACE_DIR} ${STEP_DIR} ${ENV_TRAP_DIR} ${LOCAL_DIR} && chmod 700 ${TRACE_DIR} && chmod 1777 ${STEP_DIR}`,
+      ].join(" && "),
+    );
     await write(RUNNER, RUNNER_SCRIPT, "700");
     await write(PRELOAD, preloadScript(Object.keys(bait.env)));
-    const rounds_ = rounds(opts.packages);
-    const projects = rounds_.map((_, r) => `${HOME}/projects/app${r ? `-${r}` : ""}`);
-    const homeFiles: Record<string, string> = Object.assign(
-      {},
-      HOME_FILES,
-      ...projects.map(projectFiles),
-    );
-    for (const [path, data] of Object.entries({ ...homeFiles, ...opts.files }))
+    for (const [path, data] of Object.entries({ ...HOME_FILES, ...opts.files }))
       await write(path, data);
     for (const [path, data] of Object.entries(bait.files)) await write(path, data, "600");
-    await sh("Owner", `mkdir -p ${LOCAL_DIR} && chown -R ${USER}:${USER} ${HOME} ${LOCAL_DIR}`);
+    await sh("Owner", `chown -R ${USER}:${USER} ${HOME} ${LOCAL_DIR}`);
 
+    const guest = {
+      sh,
+      write: (path: string, data: string) => write(path, data),
+      user: (cmd: string, extra: Record<string, string> = {}) =>
+        vm.exec("sh", ["-c", cmd], {
+          user: USER,
+          env: { HOME, ...extra },
+          signal: signal(SETUP_TIMEOUT),
+        }),
+      watched: Object.keys(bait.env),
+      step,
+      async project(name: string, files: Record<string, string> = {}) {
+        const dir = `${HOME}/projects/${name}`;
+        const extra = Object.fromEntries(Object.entries(files).map(([f, d]) => [`${dir}/${f}`, d]));
+        for (const [path, data] of Object.entries({ ...projectFiles(dir), ...extra }))
+          await write(path, data);
+        await sh("Owner", `chown -R ${USER}:${USER} ${shQuote(dir)}`);
+        return dir;
+      },
+    };
+    const newFound = (item: Item): Found => ({
+      ...item,
+      dir: String(found.length),
+      ours: new Set(),
+    });
     const found: Found[] = [];
-    let output = "";
-    for (const [r, list] of rounds_.entries()) {
-      const project = projects[r] ?? "";
-      const install = (specs: string) =>
-        vm.exec(
-          "sh",
-          ["-c", `cd ${shQuote(project)} && npm install --ignore-scripts ${NPM_FLAGS} ${specs}`],
-          {
-            user: USER,
-            env: { HOME, NPM_CONFIG_USERCONFIG: "/dev/null" },
-            signal: signal(SETUP_TIMEOUT),
-          },
-        );
-      step(`Downloading ${list.length} package${list.length === 1 ? "" : "s"} without scripts`);
-      net.phase = "setup";
-      const all = await install(list.map((p) => shQuote(p.spec)).join(" "));
-      output += all.stdout + all.stderr;
-      const failed = new Map<string, string>();
-      if (all.exitCode !== 0) {
-        // One bad package stops the whole install. Try each package alone.
-        for (const p of list) {
-          const one = await install(shQuote(p.spec));
-          if (one.exitCode !== 0)
-            failed.set(p.spec, (one.stderr || one.stdout).trim().split("\n").slice(-3).join("\n"));
-        }
-      }
-      const lockText = await vm.exec("cat", [`${project}/package-lock.json`], { user: "root" });
-      const lock = lockText.exitCode === 0 ? JSON.parse(lockText.stdout) : {};
-      for (const p of list) {
-        const entry = failed.has(p.spec) ? undefined : findEntry(lock, p.spec);
-        const name = entry?.name ?? nameOf(p.spec) ?? p.spec;
-        found.push({
-          ...p,
-          name,
-          version: entry?.version ?? p.spec.slice(name.length + 1),
-          got: entry?.got,
-          scripts: entry?.scripts ?? false,
-          bins: entry?.bins ?? [],
-          error: entry ? undefined : (failed.get(p.spec) ?? "npm did not install the package."),
-          dir: String(found.length),
-          project,
-          ours: new Set(),
+    net.allow = new Set([
+      ...used.flatMap((e) => e.hosts),
+      ...DOWNLOAD_HOSTS,
+      ...(opts.allow ?? []),
+    ]);
+    for (const [name, list] of groups) {
+      const eco = ECOSYSTEMS[name];
+      let packages = list;
+      const resolve = eco.resolve?.(list);
+      if (resolve) {
+        // Resolving can build source packages, which runs their code. Trace it as one step.
+        step(`Resolving ${name} requirements`);
+        const item = newFound({
+          spec: "resolve",
+          ecosystem: name,
+          name: `${name} resolve`,
+          version: list.map((p) => p.spec).join(" "),
+          project: HOME,
+          bins: [],
         });
+        found.push(item);
+        item.scriptResult = await traced(item, "install", resolve.cmd, SCRIPT_SECONDS);
+        const text = await vm.exec("cat", [resolve.file], { user: "root" });
+        const resolved = text.exitCode === 0 ? resolve.read(text.stdout) : [];
+        // Keep the exact requirements, and add what the resolver chose for the others.
+        const exact = list.filter((p) => p.spec.includes("==") || p.spec.startsWith("/"));
+        packages = [...new Map([...exact, ...resolved].map((p) => [p.spec, p])).values()];
       }
+      net.phase = "setup";
+      for (const it of await eco.download(guest, packages)) found.push(newFound(it));
     }
-    const scanned = found.filter((f) => !f.error);
-    const gyp = await vm.exec(
-      "sh",
-      [
-        "-c",
-        scanned
-          .map(
-            (f) =>
-              `[ -f ${shQuote(`${f.project}/node_modules/${f.name}/binding.gyp`)} ] && echo ${f.dir}`,
-          )
-          .join("; ") || "true",
-      ],
-      { user: "root" },
-    );
-    for (const dir of gyp.stdout.split("\n").filter(Boolean)) {
-      const f = found.find((x) => x.dir === dir);
-      if (f) f.scripts = true;
-    }
-    net.allow = new Set([REGISTRY, ...DOWNLOAD_HOSTS, ...(opts.allow ?? [])]);
+    const scanned = found.filter((f) => !f.error && f.spec !== "resolve");
 
-    for (const f of scanned.filter((f) => f.scripts)) {
-      step(`Running the install scripts of ${f.name}`);
-      const cmd = `npm rebuild --foreground-scripts --dangerously-allow-all-scripts ${shQuote(f.name)}`;
-      f.scriptResult = await traced(f, "install", cmd, SCRIPT_SECONDS);
+    for (const f of scanned.filter((f) => f.install)) {
+      step(`Running the install step of ${f.name}`);
+      f.scriptResult = await traced(f, "install", f.install ?? "", SCRIPT_SECONDS);
     }
     const imports = async (phase: string, label: string, extra = {}) => {
-      for (const f of scanned) {
+      for (const f of scanned.filter((f) => f.load)) {
         step(`${label} ${f.name}`);
-        const code = `await import(${JSON.stringify(f.name)})`;
-        await traced(
-          f,
-          phase,
-          `node --input-type=module -e ${shQuote(code)}`,
-          IMPORT_SECONDS,
-          extra,
-        );
+        await traced(f, phase, f.load ?? "", IMPORT_SECONDS, extra);
       }
     };
     await imports("load", "Importing");
     for (const f of scanned) {
-      for (const bin of f.bins) {
-        step(`Running ${bin} --version`);
-        await traced(f, "bin", `./node_modules/.bin/${shQuote(bin)} --version`, BIN_SECONDS);
+      for (const [i, bin] of f.bins.entries()) {
+        step(`Running the programs of ${f.name}`);
+        await traced(f, i ? `bin${i}` : "bin", bin, BIN_SECONDS);
       }
     }
     step(`Moving the clock ${days} days forward`);
@@ -389,6 +322,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       if (script) extra.push(script);
       return {
         spec: f.spec,
+        ecosystem: f.ecosystem,
         name: f.name,
         version: f.version,
         integrity: f.got,
@@ -405,7 +339,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       days,
       startedAt: startedAt.toISOString(),
       seconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
-      output: output.slice(-4000),
+      output: "",
     };
   } finally {
     vm.stop();

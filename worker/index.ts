@@ -48,13 +48,24 @@ function same(a: string, b: string) {
   return x.byteLength === y.byteLength && crypto.subtle.timingSafeEqual(x, y);
 }
 
-const INTEGRITY = /^sha\d+-[\w+/=]{20,200}$/;
+const INTEGRITY = /^(sha\d+-[\w+/=]{20,200}|sha256:[0-9a-f]{64})$/;
 
 function checkPackages(value: unknown): SessionPackage[] {
   if (!Array.isArray(value) || value.length > MAX_PACKAGES)
     throw new HttpError(400, "Bad packages.");
   return value.map((p): SessionPackage => {
-    const { name, version, integrity, verdict, source, unchecked, details } = p ?? {};
+    const {
+      name,
+      version,
+      integrity,
+      verdict,
+      source,
+      unchecked,
+      details,
+      ecosystem,
+      spec,
+      hashes,
+    } = p ?? {};
     const ok =
       typeof name === "string" &&
       name.length <= 214 &&
@@ -64,10 +75,25 @@ function checkPackages(value: unknown): SessionPackage[] {
       (verdict === undefined || VERDICTS.includes(verdict)) &&
       (source === undefined || source === "local" || source === "server") &&
       (unchecked === undefined || unchecked === "git" || unchecked === "url") &&
+      (ecosystem === undefined || ecosystem === "npm" || ecosystem === "pypi") &&
+      (spec === undefined || (typeof spec === "string" && spec.length <= 512)) &&
+      (hashes === undefined ||
+        (Array.isArray(hashes) && hashes.length <= 64 && hashes.every((h) => INTEGRITY.test(h)))) &&
       (details === undefined ||
         (Array.isArray(details?.findings) && Array.isArray(details?.network)));
     if (!ok) throw new HttpError(400, `Bad package: ${JSON.stringify(p).slice(0, 200)}`);
-    return { name, version, integrity, verdict, source, unchecked, ...(details && { details }) };
+    return {
+      name,
+      version,
+      integrity,
+      verdict,
+      source,
+      unchecked,
+      ...(ecosystem && { ecosystem }),
+      ...(spec && { spec }),
+      ...(hashes && { hashes }),
+      ...(details && { details }),
+    };
   });
 }
 
@@ -180,7 +206,11 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
     const createdAt = now();
-    const queue = packages.filter((p) => p.integrity && !p.unchecked && p.source !== "server");
+    // The trusted scanner takes npm packages for now.
+    const queue = packages.filter(
+      (p) =>
+        p.integrity && !p.unchecked && p.source !== "server" && (p.ecosystem ?? "npm") === "npm",
+    );
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO sessions (id, key_hash, packages, created_at) VALUES (?, ?, ?, ?)",
@@ -232,7 +262,9 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
       .run();
     return json({ ok: true });
   }
-  const verdict = /^\/api\/verdicts\/(sha\d+-[\w+/=]+)$/.exec(decodeURIComponent(path));
+  const verdict = /^\/api\/verdicts\/(sha\d+-[\w+/=]+|sha256:[0-9a-f]{64})$/.exec(
+    decodeURIComponent(path),
+  );
   if (req.method === "GET" && verdict) {
     const row = await env.DB.prepare("SELECT report FROM verdicts WHERE integrity = ?")
       .bind(verdict[1])

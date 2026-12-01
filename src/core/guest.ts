@@ -111,3 +111,5 @@ export const CI_ENV = {
   GITHUB_REPOSITORY: "acme-labs/app",
   GITHUB_WORKFLOW: "ci",
 };
+
+export const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
