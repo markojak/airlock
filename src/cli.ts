@@ -3,26 +3,32 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { api, type SessionPackage, scanInput } from "./core/api.ts";
-import { formatReport } from "./core/report.ts";
+import { api, type SessionPackage, specOf } from "./core/api.ts";
+import { LOCAL_DIR } from "./core/guest.ts";
+import { formatReport, RULES_VERSION } from "./core/report.ts";
+import { makeKeys, signVerdict } from "./core/sign.ts";
+import { SERVER } from "./hook/check.ts";
 import { init, uninstall } from "./hook/init.ts";
-import { MANAGERS, type ManagerName } from "./hook/managers.ts";
-import { run, SERVER } from "./hook/run.ts";
+import { TOOLS, type Tool } from "./hook/plan.ts";
+import { run } from "./hook/run.ts";
 import { scanHere } from "./node.ts";
 
 const HELP = `Usage: airlock <command>
 
-Airlock checks each package that npm, pnpm, yarn or bun installs. It runs new packages
-in a temporary Linux machine with fake secrets, and stops the install if a package is bad.
+Airlock checks each package that npm, pnpm, yarn, bun, npx or bunx installs or runs.
+It runs new packages in a temporary Linux machine with fake secrets, and stops the
+command if a package is bad.
 
 Commands:
   init                 check all installs from now on (adds shims to PATH)
   uninstall            stop the checks
-  run <pm> [args]      check and run one package manager command (the shims use this)
+  run <tool> [args]    check and run one command (the shims use this)
   scan [options] <spec>...
                        scan packages here, with no browser. A spec is name@version
                        or the path of a .tgz file
-  scanner [--once]     scan the packages that the server asks for (needs AIRLOCK_TOKEN)
+  scanner [--once]     scan the packages that the server asks for, and sign the verdicts
+                       (needs AIRLOCK_TOKEN and AIRLOCK_SIGNING_KEY)
+  keygen               make a key pair for the trusted scanner
 
 Scan options:
   --allow <host>       let package code reach this host ("*" for all); repeat for more
@@ -32,14 +38,22 @@ Scan options:
 Environment:
   AIRLOCK_SERVER       the Airlock server (now ${SERVER})
   AIRLOCK_OPEN         always, needed or never: when to open the report in the browser
-  AIRLOCK_FORCE=1      run the install even if a package is bad
-  AIRLOCK_SKIP=1       run the package manager with no check`;
+  AIRLOCK_PUBLIC_KEY   accept only server verdicts signed with this key
+  AIRLOCK_TRUST_SERVER=0  do not use server verdicts; scan unknown packages yourself
+  AIRLOCK_FORCE=1      run the command even if a package is bad
+  AIRLOCK_SKIP=1       run the command with no check`;
 
 const [command = "", ...rest] = process.argv.slice(2);
 const fail = (msg: string): never => {
   console.error(`airlock: ${msg}`);
   process.exit(2);
 };
+
+if (Number(process.versions.node.split(".")[0]) < 24) {
+  fail(
+    `Airlock needs Node.js 24 or later. This is ${process.version}. Set AIRLOCK_NODE to a newer node.`,
+  );
+}
 
 async function scanCommand(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -57,7 +71,7 @@ async function scanCommand(args: string[]) {
   const files: Record<string, Uint8Array> = {};
   const packages = positionals.map((spec) => {
     if (!existsSync(spec)) return { spec };
-    const guest = `/root/${basename(spec)}`;
+    const guest = `${LOCAL_DIR}/${basename(spec)}`;
     files[guest] = readFileSync(spec);
     return { spec: guest };
   });
@@ -74,11 +88,22 @@ async function scanCommand(args: string[]) {
 
 async function scanner(args: string[]) {
   const token = process.env.AIRLOCK_TOKEN ?? fail("set AIRLOCK_TOKEN");
+  const key =
+    process.env.AIRLOCK_SIGNING_KEY ?? fail("set AIRLOCK_SIGNING_KEY (run airlock keygen)");
+  const auth = { authorization: `Bearer ${token}` };
   const once = args.includes("--once");
   const scanAndSave = async (packages: SessionPackage[]) => {
-    console.error(`> Scanning ${packages.map((p) => `${p.name}@${p.version}`).join(", ")}`);
-    const report = await scanHere(scanInput(packages));
-    await api(SERVER, "/api/verdicts", report, token);
+    console.error(`> Scanning ${packages.map(specOf).join(", ")}`);
+    const report = await scanHere({
+      packages: packages.map((p) => ({ spec: specOf(p), integrity: p.integrity })),
+    });
+    const signatures: Record<string, string> = {};
+    for (const p of report.packages) {
+      if (p.integrity && p.integrity === p.expected) {
+        signatures[p.integrity] = await signVerdict(key, p.integrity, p.verdict, RULES_VERSION);
+      }
+    }
+    await api(SERVER, "/api/verdicts", { report, rules: RULES_VERSION, signatures }, auth);
     console.error(formatReport(report));
   };
   for (;;) {
@@ -86,7 +111,7 @@ async function scanner(args: string[]) {
       SERVER,
       "/api/queue",
       undefined,
-      token,
+      auth,
     );
     try {
       if (packages.length) await scanAndSave(packages);
@@ -94,8 +119,8 @@ async function scanner(args: string[]) {
       // One bad package stops a batch. Scan them one at a time, and drop the ones that fail.
       for (const p of packages) {
         await scanAndSave([p]).catch(async (error) => {
-          console.error(`> Cannot scan ${p.name}@${p.version}: ${error}`);
-          await api(SERVER, "/api/queue/drop", { integrities: [p.integrity] }, token);
+          console.error(`> Cannot scan ${specOf(p)}: ${error}`);
+          await api(SERVER, "/api/queue/drop", { integrities: [p.integrity] }, auth);
         });
       }
     }
@@ -108,12 +133,18 @@ try {
   if (command === "init") console.log(init(fileURLToPath(import.meta.url)));
   else if (command === "uninstall") console.log(uninstall());
   else if (command === "run") {
-    const [pm = "", ...args] = rest;
-    if (!(pm in MANAGERS)) fail(`run needs one of: ${Object.keys(MANAGERS).join(", ")}`);
-    process.exit(await run(pm as ManagerName, args));
+    const [tool = "", ...args] = rest;
+    if (!TOOLS.includes(tool as Tool)) fail(`run needs one of: ${TOOLS.join(", ")}`);
+    process.exit(await run(tool as Tool, args));
   } else if (command === "scan") process.exit(await scanCommand(rest));
   else if (command === "scanner") process.exit(await scanner(rest));
-  else {
+  else if (command === "keygen") {
+    const { privateKey, publicKey } = await makeKeys();
+    console.log(`AIRLOCK_SIGNING_KEY=${privateKey}\nAIRLOCK_PUBLIC_KEY=${publicKey}`);
+    console.error(
+      "Keep AIRLOCK_SIGNING_KEY secret, on the scanner only. Give AIRLOCK_PUBLIC_KEY to the users.",
+    );
+  } else {
     console.log(HELP);
     process.exit(command === "help" || command === "-h" || command === "--help" ? 0 : 2);
   }

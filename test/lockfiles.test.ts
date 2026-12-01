@@ -62,6 +62,12 @@ snapshots:
   assert.deepEqual(parsePnpmLock(lock), [
     ...expected,
     { name: "tar", version: "1.0.0", integrity: IS, file: "vendor/tar.tgz" },
+    {
+      name: "repo",
+      version: "git+https://github.com/x/repo.git#abc",
+      integrity: "",
+      unchecked: "git",
+    },
   ]);
 });
 
@@ -110,4 +116,53 @@ is-number@^7.0.0, is-number@~7.0.0:
   resolution: "x@workspace:."
 `;
   assert.deepEqual(parseYarnLock(berry), [{ name: "is-number", version: "7.0.0", integrity: "" }]);
+});
+
+test("reads npm lockfile v1, aliases, and Git and URL sources", () => {
+  const v1 = {
+    lockfileVersion: 1,
+    dependencies: {
+      "is-number": {
+        version: "7.0.0",
+        integrity: IS,
+        dependencies: { "@types/ms": { version: "2.1.0", integrity: MS } },
+      },
+    },
+  };
+  assert.deepEqual(parseNpmLock(JSON.stringify(v1)), [expected[1], expected[0]]);
+  const v3 = {
+    lockfileVersion: 3,
+    packages: {
+      "node_modules/my-alias": { name: "is-number", version: "7.0.0", integrity: IS },
+      "node_modules/from-git": {
+        version: "1.0.0",
+        resolved: "git+ssh://git@github.com/x/y.git#abc",
+      },
+      "node_modules/from-url": {
+        version: "1.0.0",
+        resolved: "https://example.com/x.tgz",
+        integrity: MS,
+      },
+    },
+  };
+  assert.deepEqual(parseNpmLock(JSON.stringify(v3)), [
+    { name: "is-number", version: "7.0.0", integrity: IS },
+    { name: "from-git", version: "1.0.0", integrity: "", unchecked: "git" },
+    { name: "from-url", version: "1.0.0", integrity: MS, unchecked: "url" },
+  ]);
+});
+
+test("reads pnpm-lock.yaml version 6 keys", () => {
+  const lock = `lockfileVersion: '6.0'
+
+packages:
+
+  /@types/ms@2.1.0:
+    resolution: {integrity: ${MS}}
+    dev: false
+
+  /is-number@7.0.0:
+    resolution: {integrity: ${IS}}
+`;
+  assert.deepEqual(parsePnpmLock(lock), expected);
 });

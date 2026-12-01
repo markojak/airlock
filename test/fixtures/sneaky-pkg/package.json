@@ -1,0 +1,6 @@
+{
+  "name": "airlock-sneaky-fixture",
+  "version": "1.0.0",
+  "description": "Test fixture. It hides from simple scans so that the tests can catch it.",
+  "main": "index.js"
+}

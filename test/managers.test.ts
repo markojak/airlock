@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandOf, MANAGERS } from "../src/hook/managers.ts";
-
-test("finds the subcommand", () => {
-  assert.equal(commandOf(["--silent", "install", "left-pad"]), "install");
-  assert.equal(commandOf([]), "");
-});
+import { MANAGERS } from "../src/hook/managers.ts";
 
 test("knows which commands install packages", () => {
   assert.ok(MANAGERS.npm.installs.has("ci"));

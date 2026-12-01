@@ -27,7 +27,11 @@ We will give you credit in the release notes, if you agree.
 - Code in the machine connects to a private address on the host network.
 - A report link causes code to run in the browser of a person who opens it.
 - A person without the scanner token puts a verdict into the shared cache.
-- A person changes the report of a check after the scan.
+- A request makes the trusted scanner save a verdict for a package that it did not scan.
+- A person without the key of a check changes its progress or its report.
+- A false verdict passes the signature check of the CLI.
+- The relay connects to a host that is not a download host.
+- Package code reads or changes the records of the scan.
 - The shim runs package code before Airlock gives a verdict.
 
 ## Problems that are not security problems

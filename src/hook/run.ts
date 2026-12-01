@@ -1,30 +1,25 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   accessSync,
   constants,
   existsSync,
-  mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { api, type Known, type Session, type SessionPackage, scanInput } from "../core/api.ts";
-import { type Verdict, worst } from "../core/report.ts";
-import { scanHere } from "../node.ts";
-import type { LockedPackage } from "./lockfiles.ts";
-import { commandOf, MANAGERS, type ManagerName } from "./managers.ts";
+import { constants as os, tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import type { Verdict } from "../core/report.ts";
+import { check, HOME, log } from "./check.ts";
+import { type LockedPackage, parseBunLock, parseNpmLock, parsePnpmLock } from "./lockfiles.ts";
+import { MANAGERS } from "./managers.ts";
+import { plan, type Tool } from "./plan.ts";
 
-export const HOME = process.env.AIRLOCK_HOME ?? join(homedir(), ".airlock");
 export const SHIMS = join(HOME, "bin");
-export const SERVER = process.env.AIRLOCK_SERVER ?? "http://localhost:8787";
-const CACHE = join(HOME, "verdicts.json");
-const OPEN = process.env.CI ? "never" : (process.env.AIRLOCK_OPEN ?? "always");
 const BLOCK: Verdict[] = ["malicious", "suspicious"];
-const WAIT_MS = 30 * 60_000;
-
-const log = (msg: string) => console.error(`airlock: ${msg}`);
 
 /** The real program, from PATH without the Airlock shims. */
 export function findReal(name: string): string {
@@ -38,136 +33,167 @@ export function findReal(name: string): string {
   throw new Error(`cannot find ${name} on PATH`);
 }
 
-const runReal = (pm: string, args: string[]) =>
-  spawnSync(findReal(pm), args, { stdio: "inherit" }).status ?? 1;
-
-type Cache = Record<string, { name: string; version: string; verdict: Verdict }>;
-
-const readCache = (): Cache => (existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, "utf8")) : {});
-
-function openBrowser(url: string) {
-  const opener = { darwin: "open", win32: "explorer" }[process.platform as string] ?? "xdg-open";
-  spawn(opener, [url], { stdio: "ignore", detached: true }).unref();
-}
-
-async function registryIntegrity(p: LockedPackage) {
-  const res = await fetch(`https://registry.npmjs.org/${p.name.replace("/", "%2f")}/${p.version}`);
-  return res.ok
-    ? (((await res.json()) as { dist?: { integrity?: string } }).dist?.integrity ?? "")
-    : "";
-}
-
-/** Give each package a verdict: from the local cache, the server, or a new scan. */
-export async function check(locked: LockedPackage[]): Promise<{ verdict: Verdict; url?: string }> {
-  const cache = readCache();
-  const packages: SessionPackage[] = locked.map(({ file, ...p }) => {
-    const hit = cache[p.integrity];
-    const local = file ? { ...p, tarball: readFileSync(file).toString("base64") } : p;
-    return hit ? { ...local, verdict: hit.verdict, source: "local" } : local;
-  });
-  let session: Session | undefined;
+const has = (name: string) => {
   try {
-    const wanted = packages.filter((p) => !p.verdict).map((p) => p.integrity);
-    const { verdicts } = await api<{ verdicts: Record<string, Known> }>(SERVER, "/api/lookup", {
-      integrities: wanted,
-    });
-    for (const p of packages) {
-      const known = p.integrity ? verdicts[p.integrity] : undefined;
-      if (known) Object.assign(p, { verdict: known.verdict, source: "server" });
-    }
-    session = await api<Session>(SERVER, "/api/sessions", { packages });
-  } catch (error) {
-    log(
-      `The server is not available (${SERVER}). The scan runs here. ${error instanceof Error ? error.message : ""}`,
-    );
+    return Boolean(findReal(name));
+  } catch {
+    return false;
   }
-  const url = session && `${SERVER}/s/${session.id}`;
-  const unknown = packages.filter((p) => !p.verdict);
-  log(
-    `${packages.length} packages. ${packages.length - unknown.length} known. ${unknown.length} to scan.`,
-  );
-  if (url && (OPEN === "always" || (OPEN === "needed" && unknown.length))) openBrowser(url);
+};
 
-  if (unknown.length) {
-    let report = session && OPEN !== "never" ? await waitForReport(session.id, url ?? "") : null;
-    if (!report) {
-      report = await scanHere({ ...scanInput(unknown), onStep: log });
-      if (session) await api(SERVER, `/api/sessions/${session.id}/report`, report).catch(() => {});
-    }
-    for (const r of report.packages) {
-      const p = unknown.find((u) => u.name === r.name && u.version === r.version);
-      if (p) p.verdict = r.verdict;
-    }
-  }
-
-  for (const p of packages) {
-    if (p.verdict && p.integrity) {
-      cache[p.integrity] = { name: p.name, version: p.version, verdict: p.verdict };
-    }
-  }
-  mkdirSync(dirname(CACHE), { recursive: true });
-  writeFileSync(CACHE, JSON.stringify(cache, null, 2));
-  for (const p of packages.filter((p) => p.verdict && p.verdict !== "clean")) {
-    log(`${p.verdict?.toUpperCase()}  ${p.name}@${p.version}`);
-  }
-  return { verdict: worst(packages.map((p) => p.verdict ?? "review")), url };
+function runReal(tool: string, args: string[], env: Record<string, string> = {}) {
+  const r = spawnSync(findReal(tool), args, { stdio: "inherit", env: { ...process.env, ...env } });
+  if (r.status !== null) return r.status;
+  return 128 + (r.signal ? (os.signals[r.signal] ?? 1) : 1);
 }
 
-async function waitForReport(id: string, url: string) {
-  log(`Scanning in your browser: ${url}`);
-  const end = Date.now() + WAIT_MS;
-  while (Date.now() < end) {
-    const s = await api<Session>(SERVER, `/api/sessions/${id}`).catch(() => undefined);
-    if (s?.report) return s.report;
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  log("The browser did not finish the scan. The scan runs here.");
-  return null;
+/** Local tarballs with an absolute path. Directories and missing files are not tarballs. */
+function withFiles(list: LockedPackage[], dir: string): LockedPackage[] {
+  return list.flatMap((p) => {
+    if (!p.file) return [p];
+    const file = isAbsolute(p.file) ? p.file : join(dir, p.file);
+    return existsSync(file) && statSync(file).isFile() ? [{ ...p, file }] : [];
+  });
 }
 
-/** Check the packages that a package manager command will install, then run the command. */
-export async function run(pm: ManagerName, args: string[]): Promise<number> {
-  const m = MANAGERS[pm];
-  const command = commandOf(args);
-  if (!m.installs.has(command) || process.env.AIRLOCK_SKIP === "1") return runReal(pm, args);
+/** Resolve specs in a new temporary project, with no package code, and give its packages. */
+function resolveSpecs(tool: Tool, specs: string[]): LockedPackage[] {
+  const dir = mkdtempSync(join(tmpdir(), "airlock-"));
+  try {
+    writeFileSync(join(dir, "package.json"), '{"name":"airlock-check","private":true}');
+    const npm = has("npm");
+    const pm = npm ? "npm" : tool === "pnpm" || tool === "bun" ? tool : undefined;
+    if (!pm) throw new Error("Airlock needs npm, pnpm or bun to resolve these packages.");
+    const args =
+      pm === "npm"
+        ? [
+            "install",
+            "--package-lock-only",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--force",
+            ...specs,
+          ]
+        : ["add", "--lockfile-only", "--ignore-scripts", ...specs];
+    const r = spawnSync(findReal(pm), args, { cwd: dir, stdio: ["ignore", "ignore", "inherit"] });
+    if (r.status !== 0) throw new Error(`${pm} could not resolve ${specs.join(" ")}`);
+    const lockfile = MANAGERS[pm].lockfile;
+    const parse = { npm: parseNpmLock, pnpm: parsePnpmLock, bun: parseBunLock }[pm];
+    return withFiles(parse(readFileSync(join(dir, lockfile), "utf8")), dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
-  const lockPath = resolve(m.lockfile);
-  const backup = [lockPath, resolve("package.json")].map((p) => ({
-    p,
-    data: existsSync(p) ? readFileSync(p) : undefined,
-  }));
-  const restore = () => {
-    for (const { p, data } of backup) data ? writeFileSync(p, data) : rmSync(p, { force: true });
-  };
-  process.once("SIGINT", () => {
+/** The dependency specs in a package.json, for a project with no lockfile. */
+function dependencySpecs(file: string) {
+  const pkg = JSON.parse(readFileSync(file, "utf8"));
+  const deps = { ...pkg.optionalDependencies, ...pkg.devDependencies, ...pkg.dependencies };
+  return Object.entries(deps as Record<string, string>)
+    .filter(([, range]) => !/^(workspace|link|file|portal):/.test(range))
+    .map(([name, range]) => `${name}@${range}`);
+}
+
+async function confirm(question: string) {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`airlock: ${question} [y/N] `)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+/** Check the packages that a command will install or run, then run the command. */
+export async function run(tool: Tool, args: string[]): Promise<number> {
+  if (process.env.AIRLOCK_SKIP === "1") return runReal(tool, args);
+  const p = plan(tool, args, process.cwd());
+  if (p.kind === "pass") {
+    if (p.note) log(p.note);
+    return runReal(tool, args);
+  }
+
+  let locked: LockedPackage[];
+  let restore = () => {};
+  if (p.kind === "specs") {
+    if (!p.specs.length) return runReal(tool, args);
+    log(`Checking ${p.specs.join(" ")} before ${tool} runs.`);
+    locked = resolveSpecs(tool, p.specs);
+  } else {
+    const m = MANAGERS[tool as keyof typeof MANAGERS];
+    if (tool === "bun" && !p.lockfile && existsSync(join(p.root, "bun.lockb"))) {
+      log(
+        "Airlock cannot read bun.lockb. Run `bun install --save-text-lockfile` one time to make bun.lock.",
+      );
+      return 1;
+    }
+    const lockfile = p.lockfile ?? join(p.root, m.lockfile);
+    const saved = [
+      ...new Set([lockfile, join(p.base, "package.json"), join(p.root, "package.json")]),
+    ].map((file) => ({
+      file,
+      data: existsSync(file) ? readFileSync(file) : undefined,
+    }));
+    restore = () => {
+      for (const { file, data } of saved)
+        data ? writeFileSync(file, data) : rmSync(file, { force: true });
+    };
+    if (p.resolve) {
+      log(`${tool} makes the lockfile. No package code runs.`);
+      const r = spawnSync(findReal(tool), [...args, ...p.resolve], {
+        stdio: ["inherit", "ignore", "inherit"],
+      });
+      if (r.status !== 0) {
+        restore();
+        return r.status ?? 1;
+      }
+    }
+    if (existsSync(lockfile)) {
+      locked = withFiles(m.parse(readFileSync(lockfile, "utf8")), p.root);
+      const pkg = join(p.root, "package.json");
+      if (!locked.length && existsSync(pkg) && dependencySpecs(pkg).length) {
+        restore();
+        log(
+          `Airlock cannot read ${lockfile}. It stopped the command. To run it anyway, set AIRLOCK_FORCE=1.`,
+        );
+        if (process.env.AIRLOCK_FORCE !== "1") return 1;
+      }
+    } else {
+      const pkg = join(p.base, "package.json");
+      const specs = existsSync(pkg) ? dependencySpecs(pkg) : [];
+      if (!specs.length) return runReal(tool, args);
+      log(`There is no ${m.lockfile}. Airlock resolves the dependencies itself.`);
+      locked = resolveSpecs(tool, specs);
+    }
+  }
+
+  const interrupt = () => {
     restore();
     process.exit(130);
-  });
-
-  const extra = m.resolve(command, pm === "yarn" && existsSync(".yarnrc.yml"));
-  if (extra) {
-    log(`${pm} makes the lockfile. No package code runs.`);
-    const r = spawnSync(findReal(pm), [...args, ...extra], {
-      stdio: ["inherit", "ignore", "inherit"],
-    });
-    if (r.status !== 0) {
-      restore();
-      return r.status ?? 1;
-    }
+  };
+  process.on("SIGINT", interrupt);
+  let result: Awaited<ReturnType<typeof check>>;
+  try {
+    result = await check(locked);
+  } finally {
+    process.off("SIGINT", interrupt);
   }
-  if (!existsSync(lockPath)) return runReal(pm, args);
-
-  const locked = await Promise.all(
-    m
-      .parse(readFileSync(lockPath, "utf8"))
-      .map(async (p) => (p.integrity ? p : { ...p, integrity: await registryIntegrity(p) })),
-  );
-  const { verdict, url } = await check(locked);
-  log(`Verdict: ${verdict.toUpperCase()}${url ? `. Report: ${url}` : ""}`);
-  if (BLOCK.includes(verdict) && process.env.AIRLOCK_FORCE !== "1") {
+  log(`Verdict: ${result.verdict.toUpperCase()}${result.url ? `. Report: ${result.url}` : ""}`);
+  const force = process.env.AIRLOCK_FORCE === "1";
+  if (BLOCK.includes(result.verdict) && !force) {
     restore();
-    log(`Airlock stopped the ${pm} command. To run it anyway, set AIRLOCK_FORCE=1.`);
+    log(`Airlock stopped the ${tool} command. To run it anyway, set AIRLOCK_FORCE=1.`);
     return 1;
   }
-  return runReal(pm, args);
+  const interactive = process.stdin.isTTY && !process.env.CI && process.env.AIRLOCK_NESTED !== "1";
+  if (
+    result.verdict === "review" &&
+    interactive &&
+    !force &&
+    !(await confirm("Read the findings. Continue?"))
+  ) {
+    restore();
+    return 1;
+  }
+  return runReal(tool, args, { AIRLOCK_NESTED: "1" });
 }

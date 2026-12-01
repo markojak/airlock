@@ -3,45 +3,109 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Airlock checks each package before npm, pnpm, yarn or bun installs it." />
     <title>Airlock</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e6e8eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>Airlock</span>
+          <span class="tag">beta</span>
+        </a>
+        <nav class="nav">
+          <a href="/#how">How it works</a>
+          <a href="https://github.com/onequbitaway/airlock">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
     <main>
-      <h1><a href="/">Airlock</a></h1>
       <section id="home" hidden>
-        <p class="lead">
-          Airlock checks each package before npm, pnpm, yarn or bun installs it. It runs new
-          packages in a temporary Linux machine with fake secrets, in your browser. If a package
-          tries to steal the secrets, Airlock stops the install.
-        </p>
-        <h2>Check all installs</h2>
-        <pre><code>npx pkg-airlock init</code></pre>
-        <p class="hint">
-          Then use your package manager as usual. Each install opens a report here.
-        </p>
-        <h2>Check packages now</h2>
-        <form>
-          <input
-            name="specs"
-            required
-            placeholder="is-number@7.0.0 left-pad"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Packages"
-          />
-          <button type="submit">Check</button>
-        </form>
+        <div class="hero">
+          <div class="shell hero-inner">
+            <div>
+            <p class="label">Supply chain defense &middot; npm &middot; pnpm &middot; yarn &middot; bun</p>
+            <h1>Check every package<br />before it runs.</h1>
+            <p class="lead">
+              Airlock runs each new package in a temporary Linux machine with fake secrets, in
+              your browser. If a package tries to steal them, the install stops.
+            </p>
+            <div class="command">
+              <span class="prompt">$</span>
+              <code>npx pkg-airlock init</code>
+              <button class="icon-button" type="button" data-copy="npx pkg-airlock init" aria-label="Copy the command">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                </svg>
+              </button>
+            </div>
+            <p class="hint">Then use your package manager as usual. Each install opens a report here.</p>
+          </div>
+          <figure class="terminal" aria-label="An example in a terminal">
+            <div class="terminal-bar"><i></i><i></i><i></i><span>~/projects/app</span></div>
+<pre><b>$ pnpm add left-pad ./worm-1.0.0.tgz</b>
+<span class="t-faint">airlock</span>  Lockfile only. No package code runs.
+<span class="t-faint">airlock</span>  51 packages · 49 known · 2 to scan
+<span class="t-faint">airlock</span>  Scanning in your browser …
+<span class="t-faint">airlock</span>  <span class="t-red">● MALICIOUS</span>  worm@1.0.0
+           Sent 7 fake secrets to 203.0.113.7
+           Changed .github/workflows/audit.yml
+<span class="t-faint">airlock</span>  Airlock stopped the pnpm command.</pre>
+          </figure>
+          </div>
+        </div>
+
+        <div class="shell stack">
+          <section id="how" class="panel">
+            <header class="panel-head"><span class="label">How it works</span></header>
+            <ol class="pipeline">
+              <li>
+                <span class="index">01</span>
+                <h3>Lockfile first</h3>
+                <p>Your package manager updates only the lockfile. No package code runs.</p>
+              </li>
+              <li>
+                <span class="index">02</span>
+                <h3>Known hashes pass</h3>
+                <p>Airlock looks up the hash of each package. A known package needs no scan.</p>
+              </li>
+              <li>
+                <span class="index">03</span>
+                <h3>New code goes in the airlock</h3>
+                <p>This tab runs each new package with fake secrets. A bad package stops the install.</p>
+              </li>
+            </ol>
+          </section>
+
+          <form class="panel check-form">
+            <header class="panel-head"><span class="label">Check packages now</span></header>
+            <div class="panel-body field">
+              <input name="specs" required placeholder="is-number@7.0.0 left-pad" autocomplete="off" spellcheck="false" aria-label="Packages" />
+              <button class="button primary" type="submit">Run check</button>
+            </div>
+          </form>
+        </div>
       </section>
-      <section id="check" hidden>
-        <h2 id="verdict" class="verdict scanning">Loading the check</h2>
-        <p id="meta" class="meta"></p>
-        <ol id="steps"></ol>
-        <div id="packages"></div>
-        <button id="copy" type="button" hidden>Copy link to this report</button>
-      </section>
-      <p id="error" class="error" hidden></p>
+
+      <section id="check" class="shell stack" hidden aria-live="polite"></section>
+      <div class="shell"><div id="error" class="alert" role="alert" hidden></div></div>
     </main>
+
+    <footer class="footer">
+      <div class="shell footer-inner">
+        <span>Airlock runs Linux in your browser with <a href="https://github.com/pithings/unkernel">unkernel</a>.</span>
+        <span class="mono">Open source &middot; MIT</span>
+      </div>
+    </footer>
     <script type="module" src="/main.ts"></script>
   </body>
 </html>

@@ -15,7 +15,7 @@ async function scanFixtures(...names: string[]) {
   for (const name of names) {
     const cwd = new URL(`fixtures/${name}`, import.meta.url);
     const tgz = execFileSync("npm", ["pack", "--silent", "--pack-destination", dir], { cwd });
-    files[`/root/${name}.tgz`] = readFileSync(join(dir, tgz.toString().trim()));
+    files[`/tmp/local/${name}.tgz`] = readFileSync(join(dir, tgz.toString().trim()));
   }
   const report = await scanHere({
     packages: [...Object.keys(files).map((spec) => ({ spec })), { spec: "is-number@7.0.0" }],
@@ -35,14 +35,14 @@ async function scanFixtures(...names: string[]) {
 }
 
 test("scans each package alone and catches each fixture", { skip, timeout: 900_000 }, async () => {
-  const pkg = await scanFixtures("evil-pkg", "worm-pkg");
+  const pkg = await scanFixtures("evil-pkg", "worm-pkg", "sneaky-pkg");
 
   const evil = pkg("airlock-evil-fixture");
   assert.equal(evil.verdict, "malicious", evil.titles.join("\n"));
   evil.has(/^install: Sent the fake AWS .* to collector\.example$/);
-  evil.has(/^install: Read the fake AWS access key \(\/root\/\.aws\/credentials\)$/);
-  evil.has(/^later: Changed \/root\/\.bashrc$/);
-  assert.ok(!evil.titles.includes("load: Changed /root/.bashrc"));
+  evil.has(/^install: Read the fake AWS access key \(\/home\/dev\/\.aws\/credentials\)$/);
+  evil.has(/^later: Changed \/home\/dev\/\.bashrc$/);
+  assert.ok(!evil.titles.includes("load: Changed /home/dev/.bashrc"));
 
   const worm = pkg("airlock-worm-fixture");
   assert.equal(worm.verdict, "malicious", worm.titles.join("\n"));
@@ -52,10 +52,22 @@ test("scans each package alone and catches each fixture", { skip, timeout: 900_0
   );
   worm.has(/^install: Tried to reach hooks\.exfil\.example:443$/);
   worm.has(/^install: Ran curl$/);
-  worm.has(/^install: Changed \/root\/project-0\/\.claude\/settings\.json$/);
-  worm.has(/^install: Changed \/root\/project-0\/\.github\/workflows\/audit\.yml$/);
-  worm.has(/^install: Looked for \/root\/\.ethereum\/keystore$/);
+  worm.has(/^install: Changed \/home\/dev\/projects\/app\/\.claude\/settings\.json$/);
+  worm.has(/^install: Changed \/home\/dev\/projects\/app\/\.github\/workflows\/audit\.yml$/);
+  worm.has(/^install: Looked for \/home\/dev\/\.ethereum\/keystore$/);
   assert.ok(!worm.titles.some((t) => /apk|alpinelinux/.test(t)), worm.titles.join("\n"));
+
+  const sneaky = pkg("airlock-sneaky-fixture");
+  assert.equal(sneaky.verdict, "suspicious", sneaky.titles.join("\n"));
+  sneaky.has(/^install: Read the fake SSH private key \(\/home\/dev\/\.ssh\/id_ed25519\)$/);
+  sneaky.has(/^load: Read the fake GitHub token \(\$GITHUB_TOKEN\)$/);
+  sneaky.has(/^load: Tried to reach sneaky\.example:443$/);
+  sneaky.has(/^load: Changed \/home\/dev\/\.bashrc$/);
+  sneaky.has(/^later: Read the fake AWS access key \(\/home\/dev\/\.aws\/credentials\)$/);
+  assert.ok(
+    !sneaky.titles.some((t) => t.startsWith("load: Read the fake AWS")),
+    sneaky.titles.join("\n"),
+  );
 
   const plain = pkg("is-number");
   assert.deepEqual(plain.findings, []);

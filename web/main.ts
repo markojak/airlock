@@ -1,165 +1,406 @@
-/// <reference types="vite/client" />
-import { type BlockDevice, checkSupport, createKernel, fetchRoutes } from "unkernel";
-import { api, type Session, type SessionPackage, scanInput } from "../src/core/api.ts";
-import { type PackageReport, phaseName, type Verdict, worst } from "../src/core/report.ts";
-import { ALPINE_CDN, nameOf, REGISTRY, scan } from "../src/core/scan.ts";
+import { api, type Details, type Session, type SessionPackage, specOf } from "../src/core/api.ts";
+import type { NetEvent } from "../src/core/network.ts";
+import {
+  type Finding,
+  type PackageReport,
+  phaseName,
+  type Verdict,
+  worst,
+} from "../src/core/report.ts";
+import { nameOf } from "../src/core/scan.ts";
+import { icon } from "./icons.ts";
+
+type Status = Verdict | "scanning" | "unchecked";
 
 const SERVER = location.origin;
-const TITLES: Record<Verdict, string> = {
-  malicious: "Malicious: a package tried to send a secret out",
-  suspicious: "Suspicious: a package touched secrets or startup files",
-  review: "Review: a package did things that packages seldom do",
-  clean: "Clean: Airlock saw nothing bad",
+const VERDICTS: Record<Verdict, { title: string; text: string }> = {
+  malicious: {
+    title: "A package tried to send a secret out",
+    text: "Airlock stops an install with this verdict.",
+  },
+  suspicious: {
+    title: "A package touched secrets or startup files",
+    text: "Airlock stops an install with this verdict.",
+  },
+  review: {
+    title: "A package did things that packages seldom do",
+    text: "Read the findings. In a terminal, Airlock asks before the install continues.",
+  },
+  clean: {
+    title: "Airlock saw nothing bad",
+    text: "Airlock lets the install continue.",
+  },
 };
+const LABELS: Record<string, string> = {
+  malicious: "Malicious",
+  suspicious: "Suspicious",
+  review: "Review",
+  clean: "Clean",
+  scanning: "Scanning",
+  unchecked: "Not checked",
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  info: "Info",
+};
+const ORDER: Status[] = ["malicious", "suspicious", "review", "unchecked", "scanning", "clean"];
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-function el(tag: string, className: string, ...children: (Node | string)[]) {
+function h(tag: string, className = "", ...children: (Node | string | false | undefined)[]) {
   const e = document.createElement(tag);
   if (className) e.className = className;
-  e.append(...children);
+  for (const c of children) if (c) e.append(c);
   return e;
 }
 
-/** The distro image in memory. A disk over HTTP needs Range requests, and not all servers give them. */
-async function distro(): Promise<BlockDevice> {
-  const res = await fetch("/alpine.erofs");
-  if (!res.ok) throw new Error(`Cannot get the Linux image: HTTP ${res.status}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  return {
-    size: bytes.length,
-    readOnly: true,
-    read(offset, views) {
-      for (const view of views) {
-        view.set(bytes.subarray(offset, offset + view.length));
-        offset += view.length;
-      }
-    },
-    write() {
-      throw new Error("The distro image is read-only.");
-    },
-  };
+/** A status: a colored dot and a word. */
+function status(value: Status | Finding["severity"]) {
+  return h("span", `status ${value}`, h("span", "dot"), LABELS[value] ?? value);
 }
 
 function fail(error: unknown) {
   const box = $("error");
   box.hidden = false;
-  box.textContent = String(error);
+  box.replaceChildren(
+    icon("alert"),
+    h("span", "", String(error instanceof Error ? error.message : error)),
+  );
+}
+
+const bytes = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
+
+function findingRows(findings: Finding[], days: number) {
+  return h(
+    "div",
+    "subtable findings",
+    h(
+      "div",
+      "subrow head",
+      h("span", "", "Severity"),
+      h("span", "", "Finding"),
+      h("span", "", "When"),
+    ),
+    ...findings.map((f) =>
+      h(
+        "div",
+        "subrow",
+        status(f.severity),
+        h("span", "finding-title", f.title),
+        h("span", "muted", phaseName(f.phase, days)),
+        f.detail && h("pre", "detail", f.detail),
+      ),
+    ),
+  );
+}
+
+function networkRows(events: NetEvent[]) {
+  const tcp = events.filter((e) => e.kind === "tcp");
+  if (!tcp.length) return undefined;
+  return h(
+    "div",
+    "subtable network",
+    h(
+      "div",
+      "subrow head",
+      h("span", "", "Network"),
+      h("span", "", "Host"),
+      h("span", "", "Traffic"),
+    ),
+    ...tcp.map((e) =>
+      h(
+        "div",
+        "subrow",
+        h(
+          "span",
+          `status ${e.allowed ? "clean" : "malicious"}`,
+          h("span", "dot"),
+          e.allowed ? "Allowed" : "Blocked",
+        ),
+        h("span", "mono", `${e.host}:${e.port}`),
+        h("span", "mono muted", `${bytes(e.sent)} out · ${bytes(e.received)} in`),
+      ),
+    ),
+  );
+}
+
+function statusOf(p: SessionPackage, r: PackageReport | undefined): Status {
+  if (p.unchecked) return "unchecked";
+  return r?.verdict ?? p.verdict ?? "scanning";
+}
+
+function sourceOf(p: SessionPackage, r: PackageReport | undefined) {
+  if (p.unchecked) return p.unchecked === "git" ? "Git: not scanned" : "URL: not scanned";
+  if (r) return "Scanned now";
+  if (p.source === "server") return "Known to Airlock";
+  if (p.source === "local") return "Your computer";
+  return "In queue";
+}
+
+function detailsBody(d: Details, days: number) {
+  const findings = d.findings.filter((f) => f.severity !== "info");
+  return h(
+    "div",
+    "row-body",
+    findings.length > 0 && findingRows(findings, days),
+    networkRows(d.network),
+    !findings.length && h("p", "muted small", "No findings."),
+  );
 }
 
 function packageRow(p: SessionPackage, r: PackageReport | undefined, days: number) {
-  const verdict = r?.verdict ?? p.verdict;
-  const status = verdict ?? "scanning";
-  const from = r
-    ? "scanned now"
-    : p.source === "server"
-      ? "known to Airlock"
-      : p.source === "local"
-        ? "known on this computer"
-        : "";
-  const row = el(
-    "li",
-    status,
-    el("strong", "", status),
-    ` ${p.name}@${p.version} `,
-    el("small", "", from),
-  );
-  const findings = (r?.findings ?? []).filter((f) => f.severity !== "info");
-  if (findings.length) {
-    row.append(
-      el(
-        "ul",
-        "findings",
-        ...findings.map((f) =>
-          el(
-            "li",
-            f.severity,
-            el("strong", "", f.severity),
-            ` ${f.title} `,
-            el("small", "", phaseName(f.phase, days)),
-            ...(f.detail ? [el("code", "", f.detail)] : []),
-          ),
+  const value = statusOf(p, r);
+  const details: Details | undefined = r ?? p.details;
+  const findings = (details?.findings ?? []).filter((f) => f.severity !== "info").length;
+  const cells = [
+    status(value),
+    h("span", "pkg mono", p.name),
+    h("span", "mono muted", p.version),
+    h("span", "muted", sourceOf(p, r)),
+    h("span", `mono num ${findings ? "" : "muted"}`, String(findings)),
+  ];
+  // The server keeps the findings of its verdicts. The page gets them when the user opens the row.
+  const remote = !details && p.source === "server" && p.verdict !== "clean" && p.integrity;
+  const hasNet = details?.network.some((e) => e.kind === "tcp");
+  if (!findings && !hasNet && !remote)
+    return h("div", "row", h("div", "cells", h("span", "caret"), ...cells));
+  const row = h(
+    "details",
+    "row",
+    h("summary", "cells", icon("chevron", "caret"), ...cells),
+  ) as HTMLDetailsElement;
+  if (details) row.append(detailsBody(details, days));
+  else if (remote) {
+    row.addEventListener(
+      "toggle",
+      () =>
+        api<PackageReport & { days?: number }>(
+          SERVER,
+          `/api/verdicts/${encodeURIComponent(remote)}`,
+        ).then(
+          (d) => row.append(detailsBody(d, d.days ?? days)),
+          (error) => row.append(h("p", "row-body muted small", String(error))),
         ),
-      ),
+      { once: true },
     );
   }
+  row.open = value === "malicious" || value === "suspicious";
   return row;
 }
 
-function render(session: Session, pending: boolean) {
-  const reports = new Map(session.report?.packages.map((r) => [`${r.name}@${r.version}`, r]));
-  const rows = session.packages.map((p) => ({ p, r: reports.get(`${p.name}@${p.version}`) }));
-  const verdicts = rows.map(({ p, r }) => r?.verdict ?? p.verdict).filter((v) => v !== undefined);
-  const days = session.report?.days ?? 30;
-  const verdict = worst(verdicts);
-  const heading = $("verdict");
-  heading.className = `verdict ${pending ? "scanning" : verdict}`;
-  heading.textContent = pending
-    ? `Scanning ${rows.length - verdicts.length} packages in this tab`
-    : TITLES[verdict];
-  $("meta").textContent =
-    `${rows.length} packages · ${new Date(session.createdAt).toLocaleString()}${session.report ? ` · scan took ${session.report.seconds} s` : ""}`;
+function panel(
+  label: string,
+  aside: Node | string | false,
+  ...body: (Node | string | false | undefined)[]
+) {
+  return h(
+    "section",
+    "panel",
+    h("header", "panel-head", h("span", "label", label), aside && h("span", "aside", aside)),
+    ...body,
+  );
+}
 
-  const order: string[] = ["malicious", "suspicious", "review", "scanning", "clean"];
+function render(session: Session, steps: string[], pending: boolean, mine: boolean) {
+  const reports = new Map(session.report?.packages.map((r) => [specOf(r), r]));
+  const rows = session.packages.map((p) => {
+    const r = reports.get(specOf(p));
+    return { p, r, status: statusOf(p, r) };
+  });
   rows.sort(
-    (a, b) =>
-      order.indexOf(a.r?.verdict ?? a.p.verdict ?? "scanning") -
-      order.indexOf(b.r?.verdict ?? b.p.verdict ?? "scanning"),
+    (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.p.name.localeCompare(b.p.name),
   );
-  const isClean = ({ p, r }: (typeof rows)[number]) => (r?.verdict ?? p.verdict) === "clean";
-  const clean = rows.filter(isClean);
-  $("packages").replaceChildren(
-    el(
-      "ul",
-      "packages",
-      ...rows.filter((x) => !isClean(x)).map(({ p, r }) => packageRow(p, r, days)),
+  const verdicts = rows.flatMap(({ status }) =>
+    status === "scanning" ? [] : [status === "unchecked" ? "review" : status],
+  );
+  const verdict = worst(verdicts as Verdict[]);
+  const days = session.report?.days ?? 30;
+  const queued = rows.filter((x) => x.status === "scanning").length;
+  const findings = rows.reduce(
+    (n, x) => n + ((x.r ?? x.p.details)?.findings.filter((f) => f.severity !== "info").length ?? 0),
+    0,
+  );
+  const state = pending ? "scanning" : verdict;
+  const id = session.id.slice(0, 8);
+
+  const summary = h(
+    "section",
+    `panel summary ${state}`,
+    h(
+      "div",
+      "summary-main",
+      status(state),
+      h(
+        "h1",
+        "",
+        pending ? `Scanning ${queued} package${queued === 1 ? "" : "s"}` : VERDICTS[verdict].title,
+      ),
+      h(
+        "p",
+        "muted",
+        pending
+          ? mine
+            ? "Keep this tab open and visible. Your terminal waits for the result."
+            : "Another tab runs this scan. This page shows the result when it is ready."
+          : VERDICTS[verdict].text,
+      ),
     ),
-    ...(clean.length
-      ? [
-          el(
-            "details",
-            "",
-            el("summary", "", `${clean.length} clean packages`),
-            el("ul", "packages", ...clean.map(({ p, r }) => packageRow(p, r, days))),
-          ),
-        ]
-      : []),
+    h(
+      "dl",
+      "kpis",
+      ...[
+        ["Packages", rows.length],
+        ["Known", rows.filter((x) => x.p.verdict).length],
+        ["Scanned", session.report?.packages.length ?? 0],
+        ["Findings", findings],
+        ["Time", session.report ? `${session.report.seconds}s` : "—"],
+      ].map(([k, v]) => h("div", "kpi", h("dt", "", String(k)), h("dd", "mono", String(v)))),
+    ),
+    pending && h("div", "scanbar"),
   );
-  $("copy").hidden = pending;
+
+  const log =
+    steps.length > 0 &&
+    panel(
+      "Scan log",
+      `${steps.length} steps`,
+      h(
+        "ol",
+        "log",
+        ...steps.map((step, i) => {
+          const current = pending && i === steps.length - 1;
+          return h(
+            "li",
+            current ? "current" : "",
+            h("span", "mono muted", String(i + 1).padStart(2, "0")),
+            h("span", "mark", current ? "›" : "✓"),
+            h("span", "", step),
+          );
+        }),
+      ),
+    );
+
+  const bad = rows.filter((x) => x.status !== "clean");
+  const clean = rows.filter((x) => x.status === "clean");
+  const table = panel(
+    "Packages",
+    `${bad.length} flagged · ${clean.length} clean`,
+    h(
+      "div",
+      "table",
+      h(
+        "div",
+        "row head",
+        h(
+          "div",
+          "cells",
+          h("span", "caret"),
+          ...["Status", "Package", "Version", "Source", "Findings"].map((c) => h("span", "", c)),
+        ),
+      ),
+      ...bad.map(({ p, r }) => packageRow(p, r, days)),
+      clean.length > 0 &&
+        h(
+          "details",
+          "row group",
+          h(
+            "summary",
+            "cells",
+            icon("chevron", "caret"),
+            status("clean"),
+            h("span", "", `${clean.length} clean package${clean.length === 1 ? "" : "s"}`),
+          ),
+          h("div", "", ...clean.map(({ p, r }) => packageRow(p, r, days))),
+        ),
+    ),
+  );
+
+  const secrets =
+    session.report &&
+    panel(
+      "Fake secrets in the machine",
+      `${session.report.bait.length}`,
+      h(
+        "div",
+        "subtable secrets",
+        ...session.report.bait.map((b) =>
+          h("div", "subrow", h("span", "", b.label), h("span", "mono muted", b.where)),
+        ),
+      ),
+    );
+
+  const copy = h("button", "button", icon("copy"), "Copy link") as HTMLButtonElement;
+  copy.type = "button";
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(`${location.origin}${location.pathname}`);
+    copy.replaceChildren(icon("check"), "Copied");
+  };
+
+  $("check").replaceChildren(
+    h(
+      "div",
+      "crumbs",
+      h("span", "mono muted", "Checks"),
+      h("span", "muted", "/"),
+      h("span", "mono", id),
+      h("span", "grow"),
+      h("span", "mono muted", new Date(session.createdAt).toLocaleString()),
+      copy,
+    ),
+    summary,
+    log || "",
+    table,
+    secrets || "",
+  );
+  document.title = pending ? "Scanning · Airlock" : `${LABELS[verdict]} · Airlock`;
 }
 
 async function showSession(id: string) {
   $("check").hidden = false;
-  const session = await api<Session>(SERVER, `/api/sessions/${id}`);
-  const unknown = session.packages.filter((p) => !p.verdict);
-  const pending = !session.report && unknown.length > 0;
-  render(session, pending);
+  const key = new URLSearchParams(location.hash.slice(1)).get("key") ?? "";
+  const headers = { "x-airlock-key": key };
+  let session = await api<Session>(SERVER, `/api/sessions/${id}`);
+  const unknown = session.packages.filter((p) => !p.verdict && !p.unchecked);
+  const pending = !session.report && !session.error && unknown.length > 0;
+  render(session, session.progress, pending, Boolean(key));
+  if (session.error) throw new Error(`The scan stopped: ${session.error}`);
   if (!pending) return;
-  if (!(await checkSupport()).ok) {
-    throw new Error(
-      "This browser cannot run the scan. Use Chrome 137, Firefox 153 or Safari 27, or later.",
-    );
+
+  if (!key) {
+    // This tab has no key, thus another tab runs the scan. Show its progress.
+    while (!session.report && !session.error) {
+      await new Promise((r) => setTimeout(r, 2000));
+      session = await api<Session>(SERVER, `/api/sessions/${id}`);
+      render(session, session.progress, !session.report, false);
+    }
+    if (session.error) throw new Error(`The scan stopped: ${session.error}`);
+    return;
   }
-  const steps = $("steps");
-  session.report = await scan({
-    ...scanInput(unknown),
-    boot: async (net) => createKernel({ distro: await distro(), net, memoryMiB: 1024 }),
-    upstream: fetchRoutes(undefined, {
-      [REGISTRY]: `https://${REGISTRY}`,
-      [ALPINE_CDN]: `${SERVER}/mirror`,
-    }),
-    onStep: (step) => steps.append(el("li", "", step)),
+
+  const steps: string[] = [];
+  const onStep = (step: string) => {
+    steps.push(step);
+    render(session, steps, true, true);
+    api(SERVER, `/api/sessions/${id}/progress`, { step }, headers).catch(() => {});
+  };
+  try {
+    const { scanInTab } = await import("./scanner.ts");
+    session.report = await scanInTab(unknown, onStep);
+  } catch (error) {
+    await api(SERVER, `/api/sessions/${id}/error`, { message: String(error) }, headers).catch(
+      () => {},
+    );
+    throw error;
+  }
+  await api(SERVER, `/api/sessions/${id}/report`, session.report, headers).catch(async () => {
+    session = await api<Session>(SERVER, `/api/sessions/${id}`);
   });
-  await api(SERVER, `/api/sessions/${id}/report`, session.report).catch(async () => {
-    Object.assign(session, await api<Session>(SERVER, `/api/sessions/${id}`));
-  });
-  render(session, false);
+  render(session, steps, false, true);
 }
 
-$("copy").onclick = async () => {
-  await navigator.clipboard.writeText(location.href);
-  $("copy").textContent = "Copied";
-};
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+  button.onclick = () => navigator.clipboard.writeText(button.dataset.copy ?? "");
+}
 
 const form = document.querySelector("form") as HTMLFormElement;
 form.onsubmit = async (event) => {
@@ -170,8 +411,8 @@ form.onsubmit = async (event) => {
     return { name, version: spec.slice(name.length + 1) || "latest" };
   });
   try {
-    const session = await api<Session>(SERVER, "/api/sessions", { packages });
-    location.assign(`/s/${session.id}`);
+    const session = await api<Session & { key: string }>(SERVER, "/api/sessions", { packages });
+    location.assign(`/s/${session.id}#key=${session.key}`);
   } catch (error) {
     fail(error);
   }

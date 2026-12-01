@@ -9,6 +9,8 @@ export interface NetEvent {
   allowed: boolean;
   /** Bytes the guest sent. */
   sent: number;
+  /** Bytes the guest got. */
+  received: number;
   /** The `where` of each honeytoken seen in the name or the bytes. */
   leaked: string[];
 }
@@ -80,7 +82,17 @@ export class PolicyNetwork implements NetBackend {
       this.#scan(event, sent);
     };
     if (allowed) {
-      const conn = this.#inner.connect(addr, ev);
+      const counted: NetConnectionEvents = {
+        onConnect: () => ev.onConnect(),
+        onData: (data) => {
+          if (event) event.received += data.length;
+          ev.onData(data);
+        },
+        onEnd: () => ev.onEnd(),
+        onDrain: () => ev.onDrain(),
+        onClose: (error) => ev.onClose(error),
+      };
+      const conn = this.#inner.connect(addr, counted);
       return {
         write: (data) => {
           scan(data);
@@ -128,7 +140,16 @@ export class PolicyNetwork implements NetBackend {
       (e) => e.phase === this.phase && e.kind === kind && e.host === host && e.port === port,
     );
     if (found) return found;
-    const event: NetEvent = { phase: this.phase, kind, host, port, allowed, sent: 0, leaked: [] };
+    const event: NetEvent = {
+      phase: this.phase,
+      kind,
+      host,
+      port,
+      allowed,
+      sent: 0,
+      received: 0,
+      leaked: [],
+    };
     this.events.push(event);
     return event;
   }

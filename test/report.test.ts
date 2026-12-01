@@ -7,7 +7,7 @@ import type { Trace } from "../src/core/trace.ts";
 
 const bait = makeBait();
 const empty: Trace = { procs: [], files: [], forks: [] };
-const OURS = "cd /root/project-0 && npm rebuild demo";
+const OURS = "/tmp/.x/0-install.sh";
 
 const report = (trace: Partial<Trace> = {}, network: NetEvent[] = []) =>
   buildFindings({ bait, network, trace: { ...empty, ...trace }, ours: new Set([OURS]) });
@@ -19,6 +19,7 @@ const net = (e: Partial<NetEvent>): NetEvent => ({
   port: 443,
   allowed: false,
   sent: 0,
+  received: 0,
   leaked: [],
   ...e,
 });
@@ -36,6 +37,24 @@ test("is clean when nothing happens", () => {
     output: "",
   });
   assert.match(text, /demo@1\.0\.0 {2}CLEAN/);
+});
+
+test("finds reads of watched variables, downloads and environment dumps", () => {
+  const r = report(
+    {
+      procs: [{ phase: "load", pid: 3, argv: ["env"] }],
+      files: [{ phase: "load", pid: 3, path: "/run/.e/GITHUB_TOKEN", write: false, ok: false }],
+    },
+    [net({ host: "github.com", allowed: true, received: 4096 })],
+  );
+  assert.deepEqual(
+    r.findings.map((f) => `${f.severity} ${f.title}`),
+    [
+      "high Read the fake GitHub token ($GITHUB_TOKEN)",
+      "medium Listed all environment variables",
+      "info Downloaded 4 KB from github.com",
+    ],
+  );
 });
 
 test("gives the worst verdict", () => {
@@ -77,7 +96,7 @@ test("is suspicious when a bait file is read, and names the process", () => {
 test("flags persistence, probes and blocked hosts, but not package files or our own commands", () => {
   const r = report(
     {
-      procs: [{ phase: "install", pid: 1, argv: ["sh", "-c", OURS] }],
+      procs: [{ phase: "install", pid: 1, argv: ["sh", OURS] }],
       files: [
         { phase: "later", pid: 1, path: "/root/.bashrc", write: true, ok: true },
         {

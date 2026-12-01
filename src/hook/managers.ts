@@ -83,6 +83,3 @@ export const MANAGERS: Record<ManagerName, Manager> = {
     resolve: () => ["--lockfile-only", "--ignore-scripts"],
   },
 };
-
-/** The subcommand: the first argument that is not an option. "" when there is none. */
-export const commandOf = (args: string[]) => args.find((a) => !a.startsWith("-")) ?? "";

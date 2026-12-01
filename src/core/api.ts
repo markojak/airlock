@@ -1,4 +1,5 @@
-import type { Report, Verdict } from "./report.ts";
+import type { NetEvent } from "./network.ts";
+import type { Finding, Report, Verdict } from "./report.ts";
 
 /** A package in a check. It has a verdict when a cache knows its hash. */
 export interface SessionPackage {
@@ -6,10 +7,18 @@ export interface SessionPackage {
   version: string;
   integrity?: string;
   verdict?: Verdict;
-  /** Where the verdict came from. */
+  /** Where the verdict came from: the cache or a scan on the computer of the user, or the server. */
   source?: "local" | "server";
-  /** A local tarball, in base64. The scan uses it in place of the registry. */
-  tarball?: string;
+  /** Airlock cannot scan this package: it comes from Git or from a URL. */
+  unchecked?: "git" | "url";
+  /** What a scan on the computer of the user found. */
+  details?: Details;
+}
+
+/** The findings and the network of one package. */
+export interface Details {
+  findings: Finding[];
+  network: NetEvent[];
 }
 
 export interface Session {
@@ -17,40 +26,45 @@ export interface Session {
   packages: SessionPackage[];
   /** The scan of the packages that had no verdict. */
   report: Report | null;
+  /** The steps of the scan so far. */
+  progress: string[];
+  /** Why the browser could not finish the scan. */
+  error: string | null;
   createdAt: string;
 }
 
-export interface Known {
-  verdict: Verdict;
-  scannedAt: string;
+/** A new session. Only the holder of `key` can send its progress and its report. */
+export interface NewSession extends Session {
+  key: string;
 }
+
+/** A verdict from the trusted scanner. */
+export interface Known {
+  integrity: string;
+  verdict: Verdict;
+  rules: number;
+  scannedAt: string;
+  signature: string | null;
+}
+
+/** The characters of a hash that a lookup sends. The server gives all verdicts that start with them. */
+export const PREFIX_LENGTH = 13;
+
+/** The spec that a scan installs for a package. */
+export const specOf = (p: { name: string; version: string }) => `${p.name}@${p.version}`;
 
 /** Call the Airlock server. With `body`, it is a POST of JSON. */
 export async function api<T>(
   server: string,
   path: string,
   body?: unknown,
-  token?: string,
+  headers: Record<string, string> = {},
 ): Promise<T> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(new URL(path, server), {
     method: body === undefined ? "GET" : "POST",
-    headers,
+    headers: { "content-type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${await res.text()}`);
   return (await res.json()) as T;
-}
-
-/** What `scan` needs for these packages: a spec for each, and the local tarballs as files. */
-export function scanInput(packages: SessionPackage[]) {
-  const files: Record<string, Uint8Array> = {};
-  const list = packages.map((p, i) => {
-    if (!p.tarball) return { spec: `${p.name}@${p.version}`, integrity: p.integrity };
-    const spec = `/root/local/${i}.tgz`;
-    files[spec] = Uint8Array.from(atob(p.tarball), (c) => c.charCodeAt(0));
-    return { spec, integrity: p.integrity };
-  });
-  return { packages: list, files };
 }

@@ -1,0 +1,235 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  api,
+  type Details,
+  type Known,
+  type NewSession,
+  PREFIX_LENGTH,
+  type Session,
+  type SessionPackage,
+  specOf,
+} from "../core/api.ts";
+import { LOCAL_DIR } from "../core/guest.ts";
+import { type Report, RULES_VERSION, type Verdict, worst } from "../core/report.ts";
+import { verifyVerdict } from "../core/sign.ts";
+import { scanHere } from "../node.ts";
+import type { LockedPackage } from "./lockfiles.ts";
+
+export const HOME = process.env.AIRLOCK_HOME ?? join(homedir(), ".airlock");
+export const SERVER = process.env.AIRLOCK_SERVER ?? "http://localhost:8787";
+/** The public key of the trusted scanner. With it, Airlock accepts only signed server verdicts. */
+const PUBLIC_KEY = process.env.AIRLOCK_PUBLIC_KEY ?? "";
+const CACHE = join(HOME, "verdicts.json");
+const WAIT_MS = 30 * 60_000;
+/** The browser slows a tab that the user does not look at. After this time with no progress, the scan runs here. */
+const STALL_MS = 2 * 60_000;
+
+export const log = (msg: string) => console.error(`airlock: ${msg}`);
+
+type Cache = Record<
+  string,
+  { name: string; version: string; verdict: Verdict; rules?: number; details?: Details }
+>;
+
+function readCache(): Cache {
+  if (!existsSync(CACHE)) return {};
+  try {
+    return JSON.parse(readFileSync(CACHE, "utf8"));
+  } catch {
+    log(`${CACHE} is not valid JSON. Airlock starts a new cache.`);
+    return {};
+  }
+}
+
+function writeCache(cache: Cache) {
+  mkdirSync(HOME, { recursive: true });
+  const tmp = `${CACHE}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cache, null, 2));
+  renameSync(tmp, CACHE);
+}
+
+function openBrowser(url: string) {
+  const opener = { darwin: "open", win32: "explorer" }[process.platform as string] ?? "xdg-open";
+  spawn(opener, [url], { stdio: "ignore", detached: true }).unref();
+}
+
+/** Verdicts from the server for these hashes, by prefix, with a valid signature when there is a public key. */
+async function serverVerdicts(integrities: string[]) {
+  const prefixes = [...new Set(integrities.map((i) => i.slice(0, PREFIX_LENGTH)))];
+  const { verdicts } = await api<{ verdicts: Known[] }>(SERVER, "/api/lookup", { prefixes });
+  const wanted = new Set(integrities);
+  const out = new Map<string, Verdict>();
+  for (const k of verdicts) {
+    if (!wanted.has(k.integrity) || k.rules < RULES_VERSION) continue;
+    if (
+      PUBLIC_KEY &&
+      !(
+        k.signature &&
+        (await verifyVerdict(PUBLIC_KEY, k.integrity, k.verdict, k.rules, k.signature))
+      )
+    ) {
+      log(
+        `The server verdict for ${k.integrity.slice(0, 20)}… has no valid signature. Airlock does not use it.`,
+      );
+      continue;
+    }
+    out.set(k.integrity, k.verdict);
+  }
+  return out;
+}
+
+/** Wait for the browser. Show its progress. Give its report, or null when it failed or did not finish. */
+async function waitForBrowser(id: string, url: string): Promise<Report | null> {
+  log(`Scanning in your browser: ${url}`);
+  const end = Date.now() + WAIT_MS;
+  let shown = 0;
+  let moved = Date.now();
+  while (Date.now() < end) {
+    const s = await api<Session>(SERVER, `/api/sessions/${id}`).catch(() => undefined);
+    for (const step of s?.progress.slice(shown) ?? []) log(`  ${step}`);
+    if ((s?.progress.length ?? shown) > shown) moved = Date.now();
+    shown = s?.progress.length ?? shown;
+    if (Date.now() - moved > STALL_MS) {
+      log("The browser tab makes no progress. A browser slows a tab that is not visible.");
+      return null;
+    }
+    if (s?.report) return s.report;
+    if (s?.error) {
+      log(`The browser could not scan: ${s.error}`);
+      return null;
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  log("The browser did not finish the scan.");
+  return null;
+}
+
+export interface Checked {
+  verdict: Verdict;
+  url?: string;
+}
+
+/** Give each package a verdict: from the local cache, the server, or a new scan. */
+export async function check(locked: LockedPackage[]): Promise<Checked> {
+  const cache = readCache();
+  const nested = process.env.AIRLOCK_NESTED === "1";
+  const open = process.env.CI || nested ? "never" : (process.env.AIRLOCK_OPEN ?? "always");
+  const packages: (SessionPackage & { file?: string })[] = locked.map(
+    ({ name, version, integrity, file, unchecked }) => {
+      const hit = cache[integrity];
+      const known =
+        hit && (hit.rules ?? 0) >= RULES_VERSION
+          ? {
+              verdict: hit.verdict,
+              source: "local" as const,
+              ...(hit.details && { details: hit.details }),
+            }
+          : {};
+      return {
+        name,
+        version,
+        integrity,
+        ...(file && { file }),
+        ...(unchecked && { unchecked }),
+        ...known,
+      };
+    },
+  );
+  const registry = packages.filter((p) => !p.file && !p.unchecked && p.integrity);
+
+  let online = true;
+  if (process.env.AIRLOCK_TRUST_SERVER !== "0") {
+    try {
+      const known = await serverVerdicts(registry.map((p) => p.integrity ?? ""));
+      for (const p of registry) {
+        const verdict = known.get(p.integrity ?? "");
+        if (verdict) Object.assign(p, { verdict, source: "server" });
+      }
+    } catch (error) {
+      online = false;
+      log(
+        `The server is not available (${SERVER}). ${error instanceof Error ? error.message : ""}`,
+      );
+    }
+  }
+
+  const apply = (report: Report, list: SessionPackage[]) => {
+    for (const r of report.packages) {
+      const p = list.find(
+        (u) => u.name === r.name && (u.version === r.version || u.version === "local"),
+      );
+      if (!p) continue;
+      const findings = r.findings.filter((f) => f.severity !== "info");
+      const details = findings.length ? { findings, network: r.network } : undefined;
+      Object.assign(p, { verdict: r.verdict, source: "local", ...(details && { details }) });
+    }
+  };
+  const tarballs = packages.filter((p) => p.file && !p.verdict);
+  if (tarballs.length) {
+    log(
+      `Scanning ${tarballs.length} local tarball${tarballs.length === 1 ? "" : "s"} on this computer.`,
+    );
+    const files: Record<string, Uint8Array> = {};
+    const list = tarballs.map((p, i) => {
+      const spec = `${LOCAL_DIR}/${i}.tgz`;
+      files[spec] = readFileSync(p.file ?? "");
+      return { spec, integrity: p.integrity };
+    });
+    apply(await scanHere({ packages: list, files, onStep: (s) => log(`  ${s}`) }), tarballs);
+  }
+
+  const unknown = registry.filter((p) => !p.verdict);
+  const checked = packages.length - unknown.length - packages.filter((p) => p.unchecked).length;
+  log(`${packages.length} packages. ${checked} known. ${unknown.length} to scan.`);
+
+  let session: NewSession | undefined;
+  if (online && open !== "never") {
+    const listed = packages.map(({ file, ...p }) => (file ? { ...p, integrity: undefined } : p));
+    session = await api<NewSession>(SERVER, "/api/sessions", { packages: listed }).catch(
+      (error) => {
+        log(
+          `Airlock could not make a report page: ${error instanceof Error ? error.message : error}`,
+        );
+        return undefined;
+      },
+    );
+  }
+  const url = session && `${SERVER}/s/${session.id}`;
+  if (session && (open === "always" || unknown.length)) openBrowser(`${url}#key=${session.key}`);
+
+  if (unknown.length) {
+    let report = session ? await waitForBrowser(session.id, url ?? "") : null;
+    if (!report) {
+      log("The scan runs on this computer.");
+      report = await scanHere({
+        packages: unknown.map((p) => ({ spec: specOf(p), integrity: p.integrity })),
+        onStep: (s) => log(`  ${s}`),
+      });
+    }
+    apply(report, unknown);
+  }
+
+  for (const p of packages) {
+    if (p.verdict && p.integrity) {
+      cache[p.integrity] = {
+        name: p.name,
+        version: p.version,
+        verdict: p.verdict,
+        rules: RULES_VERSION,
+        ...(p.details && { details: p.details }),
+      };
+    }
+  }
+  writeCache(cache);
+  for (const p of packages.filter((p) => p.unchecked)) {
+    log(`NOT CHECKED  ${p.name} (${p.unchecked === "git" ? "from Git" : "from a URL"})`);
+  }
+  for (const p of packages.filter((p) => p.verdict && p.verdict !== "clean")) {
+    log(`${p.verdict?.toUpperCase()}  ${specOf(p)}`);
+  }
+  const verdicts = packages.map((p) => p.verdict ?? "review");
+  return { verdict: worst(verdicts), url };
+}
