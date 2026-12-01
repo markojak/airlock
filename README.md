@@ -62,7 +62,7 @@ Airlock also controls the network of the machine:
   Thus, the lookup does not go to the DNS server of the attacker.
 - The machine can never connect to a private address, for example `127.0.0.1`.
 - Airlock looks for the fake secrets in each DNS name and in each byte that the machine sends.
-  It also looks for the secrets in base64 and in hex.
+  It also looks for the secrets in base64 and in hex, and in hex that is split into DNS labels.
 
 ## Requirements
 
@@ -135,7 +135,7 @@ The verdict comes from the highest severity.
 | Severity | Verdict    | Examples                                                                                                                                              |
 | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Critical | Malicious  | The package sent a fake secret to a host. The package put a fake secret in a command.                                                                 |
-| High     | Suspicious | The package read a file with a fake secret. The package changed `~/.bashrc`, a cron file or an AI agent configuration.                                |
+| High     | Suspicious | The package read a file with a fake secret. The package changed `~/.bashrc`, a cron file, a CI workflow or an AI agent configuration.                 |
 | Medium   | Review     | The package tried to connect to a host that is not the registry. The package looked for a wallet or an SSH key. The package started `curl` or `wget`. |
 | Info     | Clean      | The package ran an install script.                                                                                                                    |
 
@@ -204,29 +204,29 @@ With this option, the package can connect to all public hosts.
 
 ## Development
 
-| Command             | Function                                                             |
-| ------------------- | -------------------------------------------------------------------- |
-| `npm test`          | Runs the unit tests.                                                 |
-| `npm run test:e2e`  | Boots a real machine and runs a test package that acts like malware. |
-| `npm run lint`      | Checks the code with Biome.                                          |
-| `npm run format`    | Formats the code with Biome.                                         |
-| `npm run typecheck` | Checks the types with TypeScript.                                    |
-| `npm run build`     | Compiles the command line tool to `dist/`.                           |
-| `npm run build:web` | Builds the web page to `web/dist/`.                                  |
+| Command             | Function                                                               |
+| ------------------- | ---------------------------------------------------------------------- |
+| `npm test`          | Runs the unit tests.                                                   |
+| `npm run test:e2e`  | Boots a real machine and runs the test packages that act like malware. |
+| `npm run lint`      | Checks the code with Biome.                                            |
+| `npm run format`    | Formats the code with Biome.                                           |
+| `npm run typecheck` | Checks the types with TypeScript.                                      |
+| `npm run build`     | Compiles the command line tool to `dist/`.                             |
+| `npm run build:web` | Builds the web page to `web/dist/`.                                    |
 
 ### Project layout
 
-| Path                   | Contents                                                                      |
-| ---------------------- | ----------------------------------------------------------------------------- |
-| `src/core/detonate.ts` | Runs the steps of a run. Node.js and the browser both use it.                 |
-| `src/core/target.ts`   | The commands for each type of target.                                         |
-| `src/core/bait.ts`     | The fake secrets, and the search for them in data.                            |
-| `src/core/network.ts`  | The network rules, the sink and the network records.                          |
-| `src/core/trace.ts`    | Reads the `strace` records.                                                   |
-| `src/core/report.ts`   | The detection rules, the verdict and the text report.                         |
-| `src/cli.ts`           | The command line tool.                                                        |
-| `web/`                 | The web page.                                                                 |
-| `test/`                | The tests. `test/fixtures/evil-pkg` is a test package that acts like malware. |
+| Path                   | Contents                                                                                                                                     |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/detonate.ts` | Runs the steps of a run. Node.js and the browser both use it.                                                                                |
+| `src/core/target.ts`   | The commands for each type of target.                                                                                                        |
+| `src/core/bait.ts`     | The fake secrets, and the search for them in data.                                                                                           |
+| `src/core/network.ts`  | The network rules, the sink and the network records.                                                                                         |
+| `src/core/trace.ts`    | Reads the `strace` records.                                                                                                                  |
+| `src/core/report.ts`   | The detection rules, the verdict and the text report.                                                                                        |
+| `src/cli.ts`           | The command line tool.                                                                                                                       |
+| `web/`                 | The web page.                                                                                                                                |
+| `test/`                | The tests. The packages in `test/fixtures` act like malware. They send data only to reserved names (`.example`) and documentation addresses. |
 
 ## Contributing
 

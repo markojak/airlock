@@ -45,7 +45,7 @@ export function parseTarget(target: string): Plan {
       ecosystem,
       spec,
       hosts: ["registry.npmjs.org"],
-      setup: `apk add -q strace && node -v >/dev/null && mkdir -p ${PROJECT} && echo '{"name":"airlock-probe","private":true}' > ${PROJECT}/package.json`,
+      setup: `apk add -q strace curl && node -v >/dev/null && mkdir -p ${PROJECT} && echo '{"name":"airlock-probe","private":true}' > ${PROJECT}/package.json`,
       install: `cd ${PROJECT} && npm install --no-audit --no-fund --dangerously-allow-all-scripts ${q}`,
       load: `cd ${PROJECT} && node --input-type=module -e ${shQuote(LOAD_NPM)}`,
     };
@@ -55,7 +55,7 @@ export function parseTarget(target: string): Plan {
       ecosystem,
       spec,
       hosts: ["pypi.org", "files.pythonhosted.org"],
-      setup: `apk add -q strace python3 py3-pip && python3 -m venv ${VENV}`,
+      setup: `apk add -q strace curl python3 py3-pip && python3 -m venv ${VENV}`,
       install: `${VENV}/bin/pip install --disable-pip-version-check ${q}`,
       load: `${VENV}/bin/python -c ${shQuote(LOAD_PYPI)}`,
     };

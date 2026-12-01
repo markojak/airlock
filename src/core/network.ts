@@ -53,7 +53,8 @@ export class PolicyNetwork implements NetBackend {
     const host = name.toLowerCase();
     const allowed = this.#allowed(host);
     const event = this.#record("dns", host, undefined, allowed);
-    if (event) this.#scan(event, host);
+    // Exfiltration through DNS splits the data into labels. Scan it also without the dots.
+    if (event) this.#scan(event, `${host} ${host.replaceAll(".", "")}`);
     if (!allowed) {
       const n = this.#fakes.size + 1;
       const ip = `100.${64 + ((n >> 16) & 63)}.${(n >> 8) & 255}.${n & 255}`;

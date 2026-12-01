@@ -45,6 +45,16 @@ test("is malicious when a token leaks", () => {
   assert.equal(r.findings[0]?.title, "Sent the fake npm token (/root/.npmrc) to x.example");
 });
 
+test("puts the secrets sent to one host in one finding", () => {
+  const r = report({}, [net({ leaked: ["/root/.npmrc", "$GITHUB_TOKEN"] })]);
+  assert.deepEqual(r.findings[0], {
+    severity: "critical",
+    phase: "install",
+    title: "Sent 2 fake secrets to x.example",
+    detail: "npm token (/root/.npmrc), GitHub token ($GITHUB_TOKEN)",
+  });
+});
+
 test("is suspicious when a bait file is read, and names the process", () => {
   const r = report({
     procs: [{ phase: "load", pid: 7, argv: ["node", "index.js"] }],
@@ -66,6 +76,13 @@ test("flags persistence, probes and blocked hosts, but not package files or our 
       procs: [{ phase: "install", pid: 1, argv: ["sh", "-c", plan.install] }],
       files: [
         { phase: "later", pid: 1, path: "/root/.bashrc", write: true, ok: true },
+        {
+          phase: "install",
+          pid: 1,
+          path: "/root/project/.github/workflows/a.yml",
+          write: true,
+          ok: true,
+        },
         { phase: "install", pid: 1, path: "/root/.kube/config", write: false, ok: false },
         { phase: "install", pid: 1, path: "/root/project/.npmrc", write: false, ok: false },
         {
@@ -84,6 +101,7 @@ test("flags persistence, probes and blocked hosts, but not package files or our 
     r.findings.map((f) => `${f.severity} ${f.phase} ${f.title}`),
     [
       "high later Changed /root/.bashrc",
+      "high install Changed /root/project/.github/workflows/a.yml",
       "medium install Looked for /root/.kube/config",
       "medium install Tried to reach x.example:443",
     ],

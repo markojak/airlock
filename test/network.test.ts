@@ -101,8 +101,13 @@ test("finds tokens in a DNS name", async () => {
   const token = bait.tokens.find((t) => t.where === "$GITHUB_TOKEN")?.value ?? "";
   await net.lookup(`${Buffer.from(token).toString("hex").slice(0, 60)}.x.example`);
   await net.lookup(`${Buffer.from(token).toString("hex")}.x.example`);
+  const labels =
+    Buffer.from(token)
+      .toString("hex")
+      .match(/.{1,60}/g) ?? [];
+  await net.lookup(`${labels.join(".")}.y.example`);
   assert.deepEqual(
     net.events.map((e) => e.leaked),
-    [[], ["$GITHUB_TOKEN"]],
+    [[], ["$GITHUB_TOKEN"], ["$GITHUB_TOKEN"]],
   );
 });

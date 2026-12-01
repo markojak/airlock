@@ -61,6 +61,8 @@ const PERSISTENCE = [
   /^\/etc\//,
   /\/cron/,
   /\/\.git\/hooks\//,
+  /\/\.github\/workflows\//,
+  /\/\.gitlab-ci\.yml$/,
   /\/\.(claude|codex|cursor|gemini|vscode)\//,
   /\/(CLAUDE|AGENTS|GEMINI)\.md$/,
 ];
@@ -127,12 +129,16 @@ export function buildReport(input: ReportInput): Report {
 
   for (const e of input.network) {
     const where = e.port ? `${e.host}:${e.port}` : e.host;
-    for (const leaked of e.leaked) {
+    const secrets = e.leaked.map((w) => `${labelOf(w)} (${w})`);
+    if (secrets.length === 1) {
       add({
         severity: "critical",
         phase: e.phase,
-        title: `Sent the fake ${labelOf(leaked)} (${leaked}) to ${e.host}`,
+        title: `Sent the fake ${secrets[0]} to ${e.host}`,
       });
+    } else if (secrets.length) {
+      const title = `Sent ${secrets.length} fake secrets to ${e.host}`;
+      add({ severity: "critical", phase: e.phase, title, detail: secrets.join(", ") });
     }
     const hasTcp = input.network.some(
       (o) => o.kind === "tcp" && o.host === e.host && o.phase === e.phase,

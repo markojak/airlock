@@ -53,7 +53,7 @@ Thus, we can agree on the solution before you do the work.
    npm run test:e2e
    ```
 
-   `npm run test:e2e` boots a real machine. It needs an internet connection and takes approximately one minute.
+   `npm run test:e2e` boots a real machine. It needs an internet connection and takes approximately two minutes.
 5. Push your branch and open a pull request. Complete the pull request form.
 
 ## Rules for code
