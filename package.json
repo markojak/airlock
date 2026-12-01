@@ -1,7 +1,7 @@
 {
   "name": "pkg-airlock",
   "version": "0.1.0",
-  "description": "Run a package in a temporary Linux machine with fake secrets, and see what it does before you install it.",
+  "description": "Checks each package before npm, pnpm, yarn or bun installs it, in a temporary Linux machine with fake secrets.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -14,8 +14,10 @@
     "malware",
     "sandbox",
     "npm",
-    "pypi",
-    "honeytoken"
+    "honeytoken",
+    "pnpm",
+    "yarn",
+    "bun"
   ],
   "type": "module",
   "bin": {
@@ -30,24 +32,25 @@
   "scripts": {
     "airlock": "node src/cli.ts",
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc",
+    "typecheck": "tsc && tsc -p worker",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "node --test test/*.test.ts",
     "test:e2e": "AIRLOCK_E2E=1 node --test test/e2e.test.ts",
     "distro": "node scripts/distro.ts",
-    "wisp": "wisp-js-server --port 5001",
-    "dev": "vite web",
-    "build:web": "vite build web"
+    "dev": "npm run build:web && wrangler d1 execute airlock --local --file worker/schema.sql && wrangler dev",
+    "build:web": "node scripts/distro.ts && vite build web",
+    "deploy": "npm run build:web && wrangler deploy"
   },
   "dependencies": {
     "unkernel": "0.2.0-261124-c08e977"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
-    "@mercuryworkshop/wisp-js": "0.5.3",
+    "@cloudflare/workers-types": "^5.20261124.1",
     "@types/node": "24.19.2",
     "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "vite": "8.3.8",
+    "wrangler": "^4.167.0"
   }
 }

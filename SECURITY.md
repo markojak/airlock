@@ -14,7 +14,7 @@ We fix security problems only in the latest version on the `main` branch.
 2. Click "Report a vulnerability".
 3. Tell us:
    - What the problem is.
-   - How to cause the problem. Give the steps, the target and the command.
+   - How to cause the problem. Give the steps and the commands.
    - What an attacker can do with the problem.
 
 We will reply in 3 working days. We will tell you when we fix the problem.
@@ -26,6 +26,13 @@ We will give you credit in the release notes, if you agree.
 - Code in the machine connects to a host that Airlock did not let it connect to.
 - Code in the machine connects to a private address on the host network.
 - A report link causes code to run in the browser of a person who opens it.
+- A person without the scanner token puts a verdict into the shared cache.
+- A request makes the trusted scanner save a verdict for a package that it did not scan.
+- A person without the key of a check changes its progress or its report.
+- A false verdict passes the signature check of the CLI.
+- The relay connects to a host that is not a download host.
+- Package code reads or changes the records of the scan.
+- The shim runs package code before Airlock gives a verdict.
 
 ## Problems that are not security problems
 

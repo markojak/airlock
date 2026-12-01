@@ -77,7 +77,7 @@ export function makeBait(home = "/root"): Bait {
 
 const encodings = new WeakMap<Honeytoken, { plain: string[]; hex: string }>();
 
-/** The forms a token can take on the wire: as is, base64 at each byte offset, and hex. */
+/** The forms a token can take on the wire: as is, base64 and base64url at each byte offset, and hex. */
 function forms(token: Honeytoken) {
   let f = encodings.get(token);
   if (!f) {
@@ -86,7 +86,8 @@ function forms(token: Honeytoken) {
     for (let offset = 0; offset < 3; offset++) {
       const b64 = btoa(String.fromCharCode(...new Uint8Array(offset), ...bytes));
       // Keep only the characters that do not depend on the bytes around the token.
-      plain.push(b64.slice(offset ? 4 : 0, -4));
+      const core = b64.slice(offset ? 4 : 0, -4);
+      plain.push(core, core.replaceAll("+", "-").replaceAll("/", "_"));
     }
     const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
     f = { plain, hex };
@@ -97,6 +98,11 @@ function forms(token: Honeytoken) {
 
 /** The tokens that `text` contains, in any form that `forms` knows. */
 export function findTokens(text: string, tokens: readonly Honeytoken[]): Honeytoken[] {
+  if (text.includes("%")) {
+    try {
+      text = `${text} ${decodeURIComponent(text)}`;
+    } catch {}
+  }
   const lower = text.toLowerCase();
   return tokens.filter((t) => {
     const f = forms(t);

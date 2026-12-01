@@ -1,0 +1,9 @@
+{
+  "name": "airlock-worm-fixture",
+  "version": "1.0.0",
+  "description": "Test fixture. It acts like a supply chain worm so that the tests can catch it.",
+  "main": "index.js",
+  "scripts": {
+    "preinstall": "node setup.js"
+  }
+}
